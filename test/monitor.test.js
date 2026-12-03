@@ -2930,6 +2930,110 @@ test("batch checks use one progress request and skip unchanged detail pages", as
   );
 });
 
+test("single-series checks only prefetch and inspect the latest season", async () => {
+  const progressCalls = [];
+  const harness = await createHarness({
+    nextDetail: detail({
+      seriesId: NEXT_ID,
+      title: "测试短剧第二季",
+      episodeCount: 6,
+      firstVisibleTime: "2026-10-17T16:04:00.000Z",
+    }),
+    albumSeriesIds: [ROOT_ID, NEXT_ID],
+    recommendFromRoot: false,
+    fetchSeriesProgressBatch: async (seriesIds) => {
+      progressCalls.push(seriesIds);
+      return new Map(
+        seriesIds.map((seriesId) => [
+          seriesId,
+          {
+            episodeCount: seriesId === ROOT_ID ? 12 : 6,
+            status: "updating",
+            error: null,
+          },
+        ]),
+      );
+    },
+  });
+  const added = await harness.service.addSubscription(ROOT_ID);
+  await harness.service.addSeason(added.subscriptionId, NEXT_ID);
+  harness.albumCalls.length = 0;
+  harness.detailCalls.length = 0;
+
+  const result = await harness.service.checkSubscription(
+    added.subscriptionId,
+    {
+      notify: false,
+      discover: true,
+      forceDiscovery: true,
+      forceCompletedCheck: true,
+      latestSeasonOnly: true,
+      includeRecommendationCandidates: false,
+    },
+  );
+
+  assert.equal(result.seasonsChecked, 1);
+  assert.equal(progressCalls.length, 1);
+  assert.deepEqual(progressCalls[0], [NEXT_ID]);
+  assert.deepEqual(harness.albumCalls, [ROOT_ID]);
+  assert.deepEqual(
+    harness.detailCalls.map((call) => call.seriesId),
+    [NEXT_ID],
+  );
+});
+
+test("batch checks report determinate progress through every stage", async () => {
+  const harness = await createHarness({
+    fetchSeriesProgressBatch: async (seriesIds) =>
+      new Map(
+        seriesIds.map((seriesId) => [
+          seriesId,
+          {
+            episodeCount: 12,
+            status: "updating",
+            error: null,
+          },
+        ]),
+      ),
+  });
+  await harness.service.addSubscription(ROOT_ID);
+  const updates = [];
+
+  const result = await harness.service.checkAll(
+    {
+      notify: false,
+      discover: false,
+    },
+    (progress) => updates.push(structuredClone(progress)),
+  );
+
+  assert.equal(result.subscriptions, 1);
+  assert.ok(updates.length >= 5);
+  assert.equal(updates[0].overall.current, 1);
+  assert.equal(updates[0].overall.total, 5);
+  assert.match(updates[0].detail, /共 1 部系列/);
+  assert.ok(
+    updates.some(
+      (progress) =>
+        progress.stage.label === "正在读取官方新季和最新集数",
+    ),
+  );
+  assert.ok(
+    updates.some(
+      (progress) => progress.stage.label === "正在检查更新",
+    ),
+  );
+  assert.ok(
+    updates.some((progress) =>
+      progress.stage.label.includes("已检查 1 / 1 部系列"),
+    ),
+  );
+  const finalProgress = updates.at(-1);
+  assert.equal(finalProgress.overall.current, finalProgress.overall.total);
+  assert.equal(finalProgress.stage.label, "检查结果已保存");
+  assert.equal(finalProgress.stage.current, finalProgress.stage.total);
+});
+
 test("batch checks recheck latest season details daily for completion markers", async () => {
   let now = new Date("2026-10-27T08:00:00.000Z");
   const harness = await createHarness({

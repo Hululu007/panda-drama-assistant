@@ -829,7 +829,7 @@ test("cover cache endpoint serves immutable images and retries without caching e
 
   const workerResponse = await fetch(`${harness.origin}/sw.js`);
   const worker = await workerResponse.text();
-  assert.match(worker, /shell-v73/);
+  assert.match(worker, /shell-v75/);
   assert.match(worker, /"\/cover-image\.js"/);
 });
 
@@ -1881,6 +1881,8 @@ test("single-series check API forces completed-series verification", async (t) =
         discover: true,
         forceDiscovery: true,
         forceCompletedCheck: true,
+        latestSeasonOnly: true,
+        includeRecommendationCandidates: false,
       },
     },
   ]);
@@ -1912,6 +1914,11 @@ test("batch check API reports completed series as skipped", async (t) => {
   const payload = await response.json();
   assert.equal(payload.accepted, true);
   assert.equal(payload.job.status, "running");
+  assert.equal(payload.job.progress.overall.current, 1);
+  assert.equal(payload.job.progress.overall.total, 4);
+  assert.equal(payload.job.progress.stage.current, 0);
+  assert.equal(payload.job.progress.stage.total, 4);
+  assert.match(payload.job.progress.detail, /已读取 0 部系列/);
 
   const duplicateResponse = await fetch(
     `${harness.origin}/api/check`,
@@ -1938,6 +1945,10 @@ test("batch check API reports completed series as skipped", async (t) => {
   assert.equal(job.status, "success");
   assert.equal(job.result.skippedCompleted, 2);
   assert.match(job.message, /2 个已完结已跳过/);
+  assert.equal(job.progress.stage.label, "检查结果已保存");
+  assert.equal(job.progress.stage.current, 1);
+  assert.equal(job.progress.stage.total, 1);
+  assert.equal(job.progress.overall.current, job.progress.overall.total);
 });
 
 test("tracking API stops and restores automatic checks", async (t) => {

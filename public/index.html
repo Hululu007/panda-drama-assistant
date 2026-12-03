@@ -175,6 +175,41 @@
         </div>
       </section>
 
+      <section
+        class="task-progress"
+        id="check-task-progress"
+        aria-label="检查任务进度"
+        hidden
+      >
+        <div class="task-progress__header">
+          <strong>检查任务</strong>
+          <span class="task-progress__status" data-progress-status>
+            准备中
+          </span>
+        </div>
+        <div class="task-progress__meter">
+          <div class="task-progress__meter-heading">
+            <span data-overall-label>总进度</span>
+            <span data-overall-count>准备中</span>
+          </div>
+          <div
+            class="task-progress__track is-indeterminate"
+            data-overall-track
+            role="progressbar"
+            aria-label="检查任务总进度"
+          >
+            <span class="task-progress__fill" data-overall-fill></span>
+          </div>
+        </div>
+        <p
+          class="task-progress__detail"
+          data-progress-detail
+          aria-live="polite"
+        >
+          正在准备检查任务。
+        </p>
+      </section>
+
       <div class="workspace">
         <section class="watchlist" aria-labelledby="watchlist-title">
           <div class="section-heading">
@@ -590,6 +625,41 @@
             role="status"
             aria-live="polite"
           ></p>
+
+          <section
+            class="task-progress"
+            id="screenshot-task-progress"
+            aria-label="截图导入进度"
+            hidden
+          >
+            <div class="task-progress__header">
+              <strong>导入任务</strong>
+              <span class="task-progress__status" data-progress-status>
+                准备中
+              </span>
+            </div>
+            <div class="task-progress__meter">
+              <div class="task-progress__meter-heading">
+                <span data-overall-label>总进度</span>
+                <span data-overall-count>准备中</span>
+              </div>
+              <div
+                class="task-progress__track is-indeterminate"
+                data-overall-track
+                role="progressbar"
+                aria-label="截图导入总进度"
+              >
+                <span class="task-progress__fill" data-overall-fill></span>
+              </div>
+            </div>
+            <p
+              class="task-progress__detail"
+              data-progress-detail
+              aria-live="polite"
+            >
+              正在准备导入任务。
+            </p>
+          </section>
 
           <section
             class="screenshot-results"
@@ -1040,6 +1110,41 @@
                 </p>
               </div>
             </div>
+
+            <section
+              class="task-progress"
+              id="account-sync-task-progress"
+              aria-label="账号同步进度"
+              hidden
+            >
+              <div class="task-progress__header">
+                <strong>同步任务</strong>
+                <span class="task-progress__status" data-progress-status>
+                  准备中
+                </span>
+              </div>
+              <div class="task-progress__meter">
+                <div class="task-progress__meter-heading">
+                  <span data-overall-label>总进度</span>
+                  <span data-overall-count>准备中</span>
+                </div>
+                <div
+                  class="task-progress__track is-indeterminate"
+                  data-overall-track
+                  role="progressbar"
+                  aria-label="账号同步总进度"
+                >
+                  <span class="task-progress__fill" data-overall-fill></span>
+                </div>
+              </div>
+              <p
+                class="task-progress__detail"
+                data-progress-detail
+                aria-live="polite"
+              >
+                正在准备账号同步。
+              </p>
+            </section>
 
             <div class="account-sync-details">
               <div class="account-sync-details__toolbar">
@@ -2089,6 +2194,41 @@
                   >尚未登录红果账号。</p>
                 </div>
               </div>
+
+              <section
+                class="task-progress"
+                id="settings-account-sync-task-progress"
+                aria-label="账号同步进度"
+                hidden
+              >
+                <div class="task-progress__header">
+                  <strong>同步任务</strong>
+                  <span class="task-progress__status" data-progress-status>
+                    准备中
+                  </span>
+                </div>
+                <div class="task-progress__meter">
+                  <div class="task-progress__meter-heading">
+                    <span data-overall-label>总进度</span>
+                    <span data-overall-count>准备中</span>
+                  </div>
+                  <div
+                    class="task-progress__track is-indeterminate"
+                    data-overall-track
+                    role="progressbar"
+                    aria-label="账号同步总进度"
+                  >
+                    <span class="task-progress__fill" data-overall-fill></span>
+                  </div>
+                </div>
+                <p
+                  class="task-progress__detail"
+                  data-progress-detail
+                  aria-live="polite"
+                >
+                  正在准备账号同步。
+                </p>
+              </section>
 
               <div
                 class="account-sync-details settings-account-card__sync-details"

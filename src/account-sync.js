@@ -13,6 +13,17 @@ const REMOTE_CATEGORY_KEYS = [
   "reservationsUpcoming",
 ];
 
+function reportOperationProgress(callback, progress) {
+  if (typeof callback !== "function") {
+    return;
+  }
+  try {
+    callback(progress);
+  } catch {
+    // Progress reporting must never interrupt account synchronization.
+  }
+}
+
 function syncError(message, code = "ACCOUNT_SYNC_ERROR", statusCode = 502) {
   const error = new Error(message);
   error.code = code;
@@ -398,11 +409,11 @@ export class AccountSyncService {
     });
   }
 
-  async sync(options = {}) {
-    return this.enqueue(() => this.runSync(options));
+  async sync(options = {}, onProgress = null) {
+    return this.enqueue(() => this.runSync(options, onProgress));
   }
 
-  async runSync({ trigger = "manual" } = {}) {
+  async runSync({ trigger = "manual" } = {}, onProgress = null) {
     trigger = normalizeSyncTrigger(trigger);
     const startedAt = this.now().toISOString();
     const syncId = createId("sync_");
@@ -417,6 +428,31 @@ export class AccountSyncService {
     let removedRemoteCount = 0;
     let removedLocalCount = 0;
     const syncItems = [];
+    const emitProgress = ({
+      currentTitle = "",
+      overallCurrent,
+      stageLabel,
+      stageCurrent = null,
+      stageTotal = null,
+    }) => {
+      reportOperationProgress(onProgress, {
+        overall: {
+          label: "账号同步进度",
+          current: Math.min(6, Math.max(0, overallCurrent)),
+          total: 6,
+          currentTitle,
+        },
+        stage: {
+          label: stageLabel,
+          current: stageCurrent,
+          total: stageTotal,
+        },
+      });
+    };
+    emitProgress({
+      overallCurrent: 0,
+      stageLabel: "正在刷新账号收藏和预约",
+    });
 
     try {
       const retryResult = await this.flushDeleteRetries();
@@ -453,6 +489,15 @@ export class AccountSyncService {
         hasCategoryFailure && remoteDeletedIds.size > 0;
       const accountRemovedSubscriptionIds = new Set();
       let workingSnapshot = snapshot.snapshot;
+      let processedRemoteDeletions = 0;
+      const remoteDeletionCandidates =
+        stateBeforeAccountChanges.subscriptions.length;
+      emitProgress({
+        overallCurrent: 1,
+        stageLabel: "正在处理账号侧删除",
+        stageCurrent: 0,
+        stageTotal: remoteDeletionCandidates,
+      });
 
       if (remoteDeletedIds.size && !hasCategoryFailure) {
         const currentRemoteIds =
@@ -493,6 +538,15 @@ export class AccountSyncService {
               subscriptionId: subscription.id,
               seriesId: seriesIds[0] || null,
               message: `账号侧删除已确认，但本地移出失败：${error.message}`,
+            });
+          } finally {
+            processedRemoteDeletions += 1;
+            emitProgress({
+              overallCurrent: 1,
+              currentTitle: title,
+              stageLabel: "正在处理账号侧删除",
+              stageCurrent: processedRemoteDeletions,
+              stageTotal: remoteDeletionCandidates,
             });
           }
         }
@@ -578,10 +632,34 @@ export class AccountSyncService {
             !protectedDeletedSeriesIds.has(item.seriesId),
         )
         .map((item) => item.seriesId);
+      emitProgress({
+        overallCurrent: 2,
+        stageLabel: importCandidates.length
+          ? `正在导入账号新增 0 / ${importCandidates.length}`
+          : "账号中没有需要新增的短剧",
+        stageCurrent: importCandidates.length ? 0 : 1,
+        stageTotal: importCandidates.length ? importCandidates.length : 1,
+      });
       if (importCandidates.length) {
         const imported = await this.screenshotImport.importSeriesIds(
           importCandidates,
           this.reminderService,
+          (progress) => {
+            const nestedCurrent = Number(progress?.overall?.current);
+            const nestedTotal = Number(progress?.overall?.total);
+            emitProgress({
+              overallCurrent: 2,
+              currentTitle: progress?.overall?.currentTitle || "",
+              stageLabel:
+                progress?.stage?.label || "正在导入账号新增短剧",
+              stageCurrent: Number.isFinite(nestedCurrent)
+                ? nestedCurrent
+                : null,
+              stageTotal: Number.isFinite(nestedTotal)
+                ? nestedTotal
+                : null,
+            });
+          },
         );
         importedCount =
           Number(imported.importedCount) ||
@@ -610,6 +688,10 @@ export class AccountSyncService {
           });
         }
       }
+      emitProgress({
+        overallCurrent: 3,
+        stageLabel: "正在写入本地新增到账号",
+      });
 
       const stateForFavorites = await this.store.read();
       const remoteFavoriteIds = categoryIds(workingSnapshot, "favorites");
@@ -674,9 +756,25 @@ export class AccountSyncService {
             errors.push(`《${title}》收藏同步失败：${error.message}`);
           }
         }
+        emitProgress({
+          overallCurrent: 3,
+          currentTitle: title,
+          stageLabel: "正在写入本地新增到账号",
+          stageCurrent:
+            writeCandidates.findIndex(
+              (item) => item === candidate,
+            ) + 1,
+          stageTotal: writeCandidates.length,
+        });
       }
 
       let finalSnapshot = workingSnapshot;
+      emitProgress({
+        overallCurrent: 4,
+        stageLabel: "正在确认账号同步结果",
+        stageCurrent: writeCandidates.length ? 0 : 1,
+        stageTotal: writeCandidates.length ? writeCandidates.length : 1,
+      });
       if (writeCandidates.length) {
         const verification = await this.accountService.refresh();
         finalSnapshot = verification.snapshot || finalSnapshot;
@@ -724,6 +822,12 @@ export class AccountSyncService {
       const stateBeforeSave = await this.store.read();
       const previousBaseline =
         stateBeforeSave.settings.accountSync.syncBaseline;
+      emitProgress({
+        overallCurrent: 5,
+        stageLabel: "正在保存账号同步结果",
+        stageCurrent: 0,
+        stageTotal: 1,
+      });
       const nextBaseline = {
         initializedAt:
           previousBaseline?.initializedAt || completedAt,
@@ -872,6 +976,12 @@ export class AccountSyncService {
         removedRemoteCount,
         removedLocalCount,
         errors,
+      });
+      emitProgress({
+        overallCurrent: 6,
+        stageLabel: "账号同步完成",
+        stageCurrent: 1,
+        stageTotal: 1,
       });
       return {
         id: syncId,

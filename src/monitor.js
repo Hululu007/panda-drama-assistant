@@ -731,6 +731,27 @@ async function mapWithConcurrency(items, limit, worker) {
   return results;
 }
 
+function reportOperationProgress(callback, progress) {
+  if (typeof callback !== "function") {
+    return;
+  }
+  try {
+    callback(progress);
+  } catch {
+    // Progress reporting must never interrupt the underlying operation.
+  }
+}
+
+function subscriptionProgressTitle(subscription) {
+  return (
+    normalizeWhitespace(
+      subscription?.displayTitle ||
+        subscription?.firstSeasonTitle ||
+        subscription?.title,
+    ) || "未命名短剧"
+  );
+}
+
 function formatNotificationTime(value) {
   if (!value) {
     return "时间未知";
@@ -2969,10 +2990,36 @@ export class ReminderService {
     }
   }
 
-  async prefetchBatchCheckData(subscriptions, options, now) {
+  async prefetchBatchCheckData(
+    subscriptions,
+    options,
+    now,
+    onProgress = null,
+  ) {
+    const totalSteps = 2;
+    let completedSteps = 0;
+    const runStep = async (operation) => {
+      try {
+        return await operation();
+      } finally {
+        completedSteps += 1;
+        reportOperationProgress(onProgress, {
+          current: completedSteps,
+          total: totalSteps,
+          label:
+            completedSteps === totalSteps
+              ? "官方新季和最新集数已读取"
+              : "正在读取官方新季和最新集数",
+        });
+      }
+    };
     const [albumDiscoveries, seriesProgress] = await Promise.all([
-      this.prefetchAlbumDiscoveries(subscriptions, options, now),
-      this.prefetchSeriesProgress(subscriptions, options, now),
+      runStep(() =>
+        this.prefetchAlbumDiscoveries(subscriptions, options, now),
+      ),
+      runStep(() =>
+        this.prefetchSeriesProgress(subscriptions, options, now),
+      ),
     ]);
     return { albumDiscoveries, seriesProgress };
   }
@@ -2982,9 +3029,10 @@ export class ReminderService {
       this.checking = true;
       try {
         const snapshot = await this.store.read();
-        if (
-          !snapshot.subscriptions.some((item) => item.id === subscriptionId)
-        ) {
+        const subscription = snapshot.subscriptions.find(
+          (item) => item.id === subscriptionId,
+        );
+        if (!subscription) {
           throw new ReminderError(
             "追更条目不存在。",
             "SUBSCRIPTION_NOT_FOUND",
@@ -2992,11 +3040,30 @@ export class ReminderService {
           );
         }
         const notificationEvents = [];
-        const result = await this.checkOne(subscriptionId, {
+        const checkOptions = {
           ...options,
           forceCompletedCheck: options.forceCompletedCheck ?? true,
           notificationMode: "manual",
           eventSink: notificationEvents,
+        };
+        let albumDiscoveryResults = options.albumDiscoveryResults;
+        let seriesProgressResults = options.seriesProgressResults;
+        if (
+          checkOptions.latestSeasonOnly &&
+          (!albumDiscoveryResults || !seriesProgressResults)
+        ) {
+          const prefetched = await this.prefetchBatchCheckData(
+            [subscription],
+            checkOptions,
+            this.now(),
+          );
+          albumDiscoveryResults ??= prefetched.albumDiscoveries;
+          seriesProgressResults ??= prefetched.seriesProgress;
+        }
+        const result = await this.checkOne(subscriptionId, {
+          ...checkOptions,
+          albumDiscoveryResults,
+          seriesProgressResults,
         });
         if (options.notify ?? true) {
           await this.deliverCheckSummary(notificationEvents, {
@@ -3018,7 +3085,11 @@ export class ReminderService {
     });
   }
 
-  async checkSubscriptions(subscriptionIds, options = {}) {
+  async checkSubscriptions(
+    subscriptionIds,
+    options = {},
+    onProgress = null,
+  ) {
     return this.enqueue(async () => {
       this.checking = true;
       try {
@@ -3033,6 +3104,20 @@ export class ReminderService {
         const selectedSubscriptions = snapshot.subscriptions.filter(
           (subscription) => uniqueIds.includes(subscription.id),
         );
+        let completedSubscriptions = 0;
+        const totalSubscriptions = uniqueIds.length;
+        reportOperationProgress(onProgress, {
+          overall: {
+            label: "已检查系列",
+            current: completedSubscriptions,
+            total: totalSubscriptions,
+          },
+          stage: {
+            label: "正在批量发现新季和最新集数",
+            current: 1,
+            total: 4,
+          },
+        });
         const alignDiscovery = batchNeedsDiscoveryAlignment(
           selectedSubscriptions,
           this.discoveryIntervalMs,
@@ -3054,6 +3139,18 @@ export class ReminderService {
             checkOptions,
             this.now(),
           );
+        reportOperationProgress(onProgress, {
+          overall: {
+            label: "已检查系列",
+            current: completedSubscriptions,
+            total: totalSubscriptions,
+          },
+          stage: {
+            label: "正在检查更新",
+            current: 2,
+            total: 4,
+          },
+        });
         const entries = await mapWithConcurrency(
           uniqueIds,
           NETWORK_CONCURRENCY,
@@ -3062,6 +3159,21 @@ export class ReminderService {
               const subscription = selectedSubscriptions.find(
                 (item) => item.id === subscriptionId,
               );
+              reportOperationProgress(onProgress, {
+                overall: {
+                  label: "已检查系列",
+                  current: completedSubscriptions,
+                  total: totalSubscriptions,
+                  currentTitle: subscriptionProgressTitle(subscription),
+                },
+                stage: {
+                  label: `正在检查《${subscriptionProgressTitle(
+                    subscription,
+                  )}》`,
+                  current: 2,
+                  total: 4,
+                },
+              });
               if (subscription?.trackingPaused === true) {
                 return {
                   subscriptionId,
@@ -3099,6 +3211,20 @@ export class ReminderService {
                 notificationEvents: [],
                 error,
               };
+            } finally {
+              completedSubscriptions += 1;
+              reportOperationProgress(onProgress, {
+                overall: {
+                  label: "已检查系列",
+                  current: completedSubscriptions,
+                  total: totalSubscriptions,
+                },
+                stage: {
+                  label: `已完成 ${completedSubscriptions} / ${totalSubscriptions} 部系列`,
+                  current: 2,
+                  total: 4,
+                },
+              });
             }
           },
         );
@@ -3106,11 +3232,35 @@ export class ReminderService {
           (entry) => entry.notificationEvents,
         );
         if (options.notify ?? true) {
+          reportOperationProgress(onProgress, {
+            overall: {
+              label: "已检查系列",
+              current: completedSubscriptions,
+              total: totalSubscriptions,
+            },
+            stage: {
+              label: "正在生成更新提醒",
+              current: 3,
+              total: 4,
+            },
+          });
           await this.deliverCheckSummary(notificationEvents, {
             mode: "summary",
           });
           await this.flushDueNotificationsLocked();
         }
+        reportOperationProgress(onProgress, {
+          overall: {
+            label: "已检查系列",
+            current: totalSubscriptions,
+            total: totalSubscriptions,
+          },
+          stage: {
+            label: "正在保存检查结果",
+            current: 4,
+            total: 4,
+          },
+        });
         const aggregate = {
           subscriptions: entries.length,
           checkedSubscriptions: entries.filter(
@@ -3168,11 +3318,55 @@ export class ReminderService {
     });
   }
 
-  async checkAll(options = {}) {
+  async checkAll(options = {}, onProgress = null) {
     return this.enqueue(async () => {
       this.checking = true;
       try {
         const snapshot = await this.store.read();
+        let completedSubscriptions = 0;
+        const totalSubscriptions = snapshot.subscriptions.length;
+        const totalProgressUnits = totalSubscriptions + 4;
+        const eligibleSubscriptions = subscriptionsEligibleForNetworkCheck(
+          snapshot.subscriptions,
+          options,
+          this.now(),
+        );
+        const skippedSubscriptions =
+          totalSubscriptions - eligibleSubscriptions.length;
+        const baseDetail = `共 ${totalSubscriptions} 部系列${
+          skippedSubscriptions > 0
+            ? `，其中 ${skippedSubscriptions} 部将按当前状态跳过`
+            : ""
+        }。`;
+        const reportProgress = ({
+          overallCurrent,
+          stageLabel,
+          stageCurrent = null,
+          stageTotal = null,
+          currentTitle = "",
+          detail = baseDetail,
+        }) => {
+          reportOperationProgress(onProgress, {
+            overall: {
+              label: "检查进度",
+              current: overallCurrent,
+              total: totalProgressUnits,
+            },
+            stage: {
+              label: stageLabel,
+              current: stageCurrent,
+              total: stageTotal,
+              currentTitle,
+            },
+            detail,
+          });
+        };
+        reportProgress({
+          overallCurrent: 1,
+          stageLabel: "正在读取官方新季和最新集数",
+          stageCurrent: 0,
+          stageTotal: 2,
+        });
         const alignDiscovery = batchNeedsDiscoveryAlignment(
           snapshot.subscriptions,
           this.discoveryIntervalMs,
@@ -3196,27 +3390,49 @@ export class ReminderService {
             snapshot.subscriptions,
             checkOptions,
             this.now(),
+            (progress) => {
+              reportProgress({
+                overallCurrent:
+                  progress.current >= progress.total ? 2 : 1,
+                stageLabel: progress.label,
+                stageCurrent: progress.current,
+                stageTotal: progress.total,
+              });
+            },
           );
+        reportProgress({
+          overallCurrent: 2,
+          stageLabel: "正在检查更新",
+          stageCurrent: 0,
+          stageTotal: totalSubscriptions,
+        });
         const entries = await mapWithConcurrency(
           snapshot.subscriptions,
           NETWORK_CONCURRENCY,
           async (subscription) => {
-            if (subscription.trackingPaused === true) {
-              return {
-                result: {
-                  subscriptionId: subscription.id,
-                  skipped: "paused",
-                  seasonsChecked: 0,
-                  updatedSeasons: 0,
-                  discoveredSeasons: 0,
-                  errors: 0,
-                  discoveryError: null,
-                },
-                notificationEvents: [],
-              };
-            }
-            const notificationEvents = [];
             try {
+              reportProgress({
+                overallCurrent: 2 + completedSubscriptions,
+                stageLabel: "正在检查更新",
+                stageCurrent: completedSubscriptions,
+                stageTotal: totalSubscriptions,
+                currentTitle: subscriptionProgressTitle(subscription),
+              });
+              if (subscription.trackingPaused === true) {
+                return {
+                  result: {
+                    subscriptionId: subscription.id,
+                    skipped: "paused",
+                    seasonsChecked: 0,
+                    updatedSeasons: 0,
+                    discoveredSeasons: 0,
+                    errors: 0,
+                    discoveryError: null,
+                  },
+                  notificationEvents: [],
+                };
+              }
+              const notificationEvents = [];
               const result = await this.checkOne(subscription.id, {
                 ...checkOptions,
                 notificationMode: "aggregated",
@@ -3241,6 +3457,14 @@ export class ReminderService {
                 },
                 notificationEvents: [],
               };
+            } finally {
+              completedSubscriptions += 1;
+              reportProgress({
+                overallCurrent: 2 + completedSubscriptions,
+                stageLabel: `已检查 ${completedSubscriptions} / ${totalSubscriptions} 部系列`,
+                stageCurrent: completedSubscriptions,
+                stageTotal: totalSubscriptions,
+              });
             }
           },
         );
@@ -3248,12 +3472,33 @@ export class ReminderService {
         const notificationEvents = entries.flatMap(
           (entry) => entry.notificationEvents,
         );
+        reportProgress({
+          overallCurrent: 2 + completedSubscriptions,
+          stageLabel:
+            options.notify ?? true
+              ? "正在生成更新提醒"
+              : "当前检查无需发送更新提醒",
+          stageCurrent: 0,
+          stageTotal: 1,
+        });
         if (options.notify ?? true) {
           await this.deliverCheckSummary(notificationEvents, {
             mode: "summary",
           });
           await this.flushDueNotificationsLocked();
         }
+        reportProgress({
+          overallCurrent: 3 + totalSubscriptions,
+          stageLabel: "更新提醒处理完成",
+          stageCurrent: 1,
+          stageTotal: 1,
+        });
+        reportProgress({
+          overallCurrent: 3 + totalSubscriptions,
+          stageLabel: "正在保存检查结果",
+          stageCurrent: 0,
+          stageTotal: 1,
+        });
         const aggregate = {
           subscriptions: results.length,
           checkedSubscriptions: results.filter(
@@ -3292,6 +3537,13 @@ export class ReminderService {
         await this.logCheckResult(aggregate, {
           scope: "all",
           trigger: options.trigger || "manual",
+        });
+        reportProgress({
+          overallCurrent: totalProgressUnits,
+          stageLabel: "检查结果已保存",
+          stageCurrent: 1,
+          stageTotal: 1,
+          detail: baseDetail,
         });
         return aggregate;
       } finally {

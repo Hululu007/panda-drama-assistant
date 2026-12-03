@@ -27,6 +27,7 @@ const elements = {
   ),
   checkAll: document.querySelector("#check-all"),
   checkIndicator: document.querySelector("#check-indicator"),
+  checkTaskProgress: document.querySelector("#check-task-progress"),
   openEvents: document.querySelector("#open-events"),
   eventCount: document.querySelector("#event-count"),
   eventList: document.querySelector("#event-list"),
@@ -49,6 +50,9 @@ const elements = {
   screenshotResultsTitle: document.querySelector("#screenshot-results-title"),
   screenshotResultsSummary: document.querySelector(
     "#screenshot-results-summary",
+  ),
+  screenshotTaskProgress: document.querySelector(
+    "#screenshot-task-progress",
   ),
   screenshotSelectionCount: document.querySelector(
     "#screenshot-selection-count",
@@ -103,6 +107,9 @@ const elements = {
   accountSyncMessage: document.querySelector("#account-sync-message"),
   accountSyncState: document.querySelector("#account-sync-state"),
   accountSyncDetails: document.querySelector("#account-sync-details"),
+  accountSyncTaskProgress: document.querySelector(
+    "#account-sync-task-progress",
+  ),
   accountRefresh: document.querySelector("#account-refresh"),
   accountLogout: document.querySelector("#account-logout"),
   accountFeedback: document.querySelector("#account-import-feedback"),
@@ -144,6 +151,9 @@ const elements = {
   ),
   settingsAccountSyncDetails: document.querySelector(
     "#settings-account-sync-details",
+  ),
+  settingsAccountSyncTaskProgress: document.querySelector(
+    "#settings-account-sync-task-progress",
   ),
   settingsAccountLogout: document.querySelector("#settings-account-logout"),
   settingsAccountStatus: document.querySelector("#settings-account-status"),
@@ -387,6 +397,11 @@ const appState = {
     failures: 0,
     announceResult: false,
     jobId: "",
+    lastProgress: null,
+  },
+  operationProgress: {
+    screenshotImport: null,
+    accountSync: null,
   },
   account: {
     controller: null,
@@ -476,6 +491,10 @@ const CHECK_STATUS_TIMEOUT_MS = 12_000;
 const CHECK_STATUS_POLL_INTERVAL_MS = 1_500;
 const CHECK_STATUS_MAX_BACKOFF_MS = 10_000;
 const CHECK_SPIN_DURATION_MS = 720;
+const OPERATION_STATUS_POLL_INTERVAL_MS = 1_200;
+const OPERATION_STATUS_MAX_BACKOFF_MS = 8_000;
+const OPERATION_STATUS_TIMEOUT_MS = 10_000;
+const TASK_PROGRESS_AUTO_HIDE_MS = 2_200;
 const ACCOUNT_POLL_INTERVAL_MS = 2_000;
 const ACCOUNT_LOGIN_RETRY_DELAY_MS = 700;
 const ACCOUNT_QR_IMAGE_RETRY_DELAY_MS = 500;
@@ -493,6 +512,7 @@ const SUBSCRIPTION_LOAD_MORE_SIZE = 10;
 const MAX_NOTIFICATION_TEMPLATE_TITLE_LENGTH = 80;
 const MAX_NOTIFICATION_TEMPLATE_BODY_LENGTH = 1_200;
 const MAX_NOTIFICATION_TEMPLATE_LINE_LENGTH = 300;
+const taskProgressHideTimers = new WeakMap();
 
 const notificationTemplateLabels = Object.freeze({
   detailed: "单系列详情",
@@ -1716,6 +1736,557 @@ async function requestJson(path, options = {}) {
     }
     callerSignal?.removeEventListener("abort", abortFromCaller);
   }
+}
+
+function normalizedProgressContainers(containers) {
+  return (Array.isArray(containers) ? containers : [containers]).filter(
+    Boolean,
+  );
+}
+
+function progressNumber(value) {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function progressNumberText(value) {
+  return Number.isInteger(value)
+    ? String(value)
+    : String(Math.round(value * 10) / 10);
+}
+
+function taskProgressCountText(current, total, state = "running") {
+  const currentValue = progressNumber(current);
+  const totalValue = progressNumber(total);
+  if (currentValue !== null && totalValue !== null) {
+    const safeCurrent = Math.min(
+      Math.max(0, currentValue),
+      Math.max(0, totalValue),
+    );
+    return `${progressNumberText(safeCurrent)}/${progressNumberText(
+      Math.max(0, totalValue),
+    )}`;
+  }
+  if (currentValue !== null) {
+    return `${progressNumberText(Math.max(0, currentValue))} 项`;
+  }
+  if (state === "success") {
+    return "已完成";
+  }
+  if (state === "error") {
+    return "已停止";
+  }
+  return "进行中";
+}
+
+function compactTaskProgressLabel(value) {
+  const label = String(value || "").trim();
+  if (!label) {
+    return "";
+  }
+  const labels = {
+    等待后台开始检查: "准备检查",
+    正在批量发现新季和最新集数: "读取官方数据",
+    正在读取官方新季和最新集数: "读取官方数据",
+    官方新季和最新集数已读取: "官方数据已读取",
+    正在检查更新: "检查更新",
+    正在生成更新提醒: "生成提醒",
+    更新提醒处理完成: "提醒已处理",
+    当前检查无需发送更新提醒: "无需发送提醒",
+    正在保存检查结果: "保存结果",
+    检查结果已保存: "检查完成",
+  };
+  if (labels[label]) {
+    return labels[label];
+  }
+  const checkedCount = label.match(
+    /^(?:已检查|已完成)\s+(\d+)\s*\/\s*(\d+)\s*部系列$/,
+  );
+  if (checkedCount) {
+    return `已检查 ${checkedCount[1]}/${checkedCount[2]}`;
+  }
+  if (/^正在检查《.+》$/.test(label)) {
+    return "检查更新";
+  }
+  return label;
+}
+
+function setTaskProgressMeter(container, scope, meter, state = "running") {
+  const label = container.querySelector(`[data-${scope}-label]`);
+  const count = container.querySelector(`[data-${scope}-count]`);
+  const track = container.querySelector(`[data-${scope}-track]`);
+  const fill = container.querySelector(`[data-${scope}-fill]`);
+  if (!label || !count || !track || !fill) {
+    return;
+  }
+
+  const current = progressNumber(meter?.current);
+  const total = progressNumber(meter?.total);
+  const hasTotal = total !== null && total >= 0;
+  const hasCurrent = current !== null;
+  const rawMeterLabel = String(meter?.label || "").trim();
+  const fallbackMeterLabel =
+    scope === "overall"
+      ? "总进度"
+      : state === "success"
+        ? "任务结果"
+        : state === "error"
+          ? "任务状态"
+          : "当前阶段";
+  const meterLabel =
+    rawMeterLabel && (state === "running" || rawMeterLabel !== "进行中")
+      ? rawMeterLabel
+      : fallbackMeterLabel;
+  const determinate = hasCurrent && hasTotal;
+  const percentage =
+    determinate && total > 0
+      ? Math.min(100, Math.max(0, (current / total) * 100))
+      : determinate
+        ? 100
+        : null;
+  const countText =
+    percentage === null
+      ? taskProgressCountText(current, total, state)
+      : `${Math.round(percentage)}%`;
+
+  label.textContent = meterLabel;
+  count.textContent = countText;
+  track.classList.toggle("is-indeterminate", percentage === null);
+  track.setAttribute("aria-valuemin", "0");
+  track.setAttribute("aria-valuetext", `${meterLabel}，${countText}`);
+  if (percentage === null) {
+    fill.style.removeProperty("--task-progress-scale");
+    track.removeAttribute("aria-valuenow");
+    if (hasTotal) {
+      track.setAttribute(
+        "aria-valuemax",
+        String(Math.max(0, total)),
+      );
+    } else {
+      track.removeAttribute("aria-valuemax");
+    }
+    return;
+  }
+
+  fill.style.setProperty(
+    "--task-progress-scale",
+    String(percentage / 100),
+  );
+  track.setAttribute("aria-valuemax", "100");
+  track.setAttribute("aria-valuenow", String(Math.round(percentage)));
+}
+
+function taskProgressDetail(progress, state = "running") {
+  const stage = progress?.stage || {};
+  const rawStageLabel = String(stage.label || "").trim();
+  const stageLabel = compactTaskProgressLabel(rawStageLabel);
+  const rawStageTitle =
+    rawStageLabel.match(/^正在检查《(.+)》$/)?.[1] || "";
+  const currentTitle = String(
+    progress?.overall?.currentTitle ||
+      stage.currentTitle ||
+      rawStageTitle ||
+      "",
+  ).trim();
+  const meaningfulStageLabel =
+    stageLabel && stageLabel !== "进行中" ? stageLabel : "";
+  const stageCurrent = progressNumber(stage.current);
+  const stageTotal = progressNumber(stage.total);
+  const overallLabel = String(progress?.overall?.label || "").trim();
+  const checkingStage =
+    state === "running" &&
+    /^(?:正在检查更新|正在检查《.+》)$/.test(rawStageLabel);
+  const checkingCurrent =
+    overallLabel === "检查进度"
+      ? stageCurrent
+      : progressNumber(progress?.overall?.current);
+  const checkingTotal =
+    overallLabel === "检查进度"
+      ? stageTotal
+      : progressNumber(progress?.overall?.total);
+  const checkingCount =
+    checkingStage && (checkingCurrent !== null || checkingTotal !== null)
+      ? `已检查 ${taskProgressCountText(
+          checkingCurrent,
+          checkingTotal,
+          state,
+        )}`
+      : "";
+  const stageCount =
+    state === "running" &&
+    (stageCurrent !== null || stageTotal !== null)
+      ? taskProgressCountText(stageCurrent, stageTotal, state)
+      : "";
+  const stageLabelHasCount = /\d[\d,]*\s*\/\s*\d[\d,]*/.test(
+    meaningfulStageLabel,
+  );
+  const appendTitle =
+    currentTitle && !meaningfulStageLabel.includes(currentTitle);
+  const useCheckingCount = checkingStage && checkingCount;
+  const details = [
+    useCheckingCount ? checkingCount : meaningfulStageLabel,
+    !stageLabelHasCount && !useCheckingCount
+      ? stageCount
+      : "",
+    appendTitle ? `《${currentTitle}》` : "",
+  ].filter(Boolean);
+  if (details.length) {
+    return details.join(" · ");
+  }
+  if (state === "success") {
+    return "任务已完成。";
+  }
+  if (state === "error") {
+    return "任务已停止。";
+  }
+  return "";
+}
+
+function clearTaskProgressHideTimer(container) {
+  const timer = taskProgressHideTimers.get(container);
+  if (timer) {
+    window.clearTimeout(timer);
+    taskProgressHideTimers.delete(container);
+  }
+}
+
+function scheduleTaskProgressHide(container) {
+  if (taskProgressHideTimers.has(container)) {
+    return;
+  }
+  const timer = window.setTimeout(() => {
+    taskProgressHideTimers.delete(container);
+    resetTaskProgress(container);
+  }, TASK_PROGRESS_AUTO_HIDE_MS);
+  taskProgressHideTimers.set(container, timer);
+}
+
+function renderTaskProgress(
+  containers,
+  progress,
+  {
+    state = "running",
+    statusText = "",
+    detail = "",
+  } = {},
+) {
+  const statusLabels = {
+    running: "进行中",
+    success: "已完成",
+    error: "失败",
+  };
+  for (const container of normalizedProgressContainers(containers)) {
+    if (state === "running") {
+      clearTaskProgressHideTimer(container);
+    }
+    container.hidden = false;
+    container.dataset.state = state;
+    container.setAttribute(
+      "aria-busy",
+      state === "running" ? "true" : "false",
+    );
+    const status = container.querySelector("[data-progress-status]");
+    if (status) {
+      status.textContent =
+        statusText || statusLabels[state] || statusLabels.running;
+    }
+    setTaskProgressMeter(container, "overall", progress?.overall, state);
+    const detailElement = container.querySelector(
+      "[data-progress-detail]",
+    );
+    if (detailElement) {
+      const progressDetail = taskProgressDetail(progress, state);
+      const serverDetail = String(progress?.detail || "").trim();
+      const baseDetail =
+        state === "running"
+          ? progressDetail ||
+            serverDetail ||
+            detail ||
+            "任务正在后台执行，进度会自动更新。"
+          : detail || serverDetail || progressDetail;
+      detailElement.textContent = baseDetail;
+    }
+    if (state !== "running") {
+      scheduleTaskProgressHide(container);
+    }
+  }
+}
+
+function resetTaskProgress(containers) {
+  for (const container of normalizedProgressContainers(containers)) {
+    clearTaskProgressHideTimer(container);
+    container.hidden = true;
+    container.removeAttribute("data-state");
+    container.removeAttribute("aria-busy");
+    const status = container.querySelector("[data-progress-status]");
+    if (status) {
+      status.textContent = "准备中";
+    }
+    const label = container.querySelector("[data-overall-label]");
+    const count = container.querySelector("[data-overall-count]");
+    const track = container.querySelector("[data-overall-track]");
+    const fill = container.querySelector("[data-overall-fill]");
+    if (label) {
+      label.textContent = "总进度";
+    }
+    if (count) {
+      count.textContent = "准备中";
+    }
+    if (track) {
+      track.classList.add("is-indeterminate");
+      track.removeAttribute("aria-valuemax");
+      track.removeAttribute("aria-valuenow");
+      track.removeAttribute("aria-valuetext");
+    }
+    if (fill) {
+      fill.style.removeProperty("--task-progress-scale");
+    }
+    const detail = container.querySelector("[data-progress-detail]");
+    if (detail) {
+      detail.textContent = "正在准备任务。";
+    }
+  }
+}
+
+function clearOperationProgressPoll(state) {
+  if (state?.timer !== null && state?.timer !== undefined) {
+    window.clearTimeout(state.timer);
+    state.timer = null;
+  }
+}
+
+function stopOperationProgressTracking(keyOrState) {
+  const state =
+    typeof keyOrState === "string"
+      ? appState.operationProgress[keyOrState]
+      : keyOrState;
+  if (!state) {
+    return;
+  }
+  state.stopped = true;
+  clearOperationProgressPoll(state);
+}
+
+function operationProgressJobIsCurrent(state, job) {
+  if (!job) {
+    return false;
+  }
+  if (job.status === "running") {
+    return true;
+  }
+  return Boolean(state.jobId && job.id === state.jobId);
+}
+
+function scheduleOperationProgressPoll(state, delay) {
+  if (state.stopped) {
+    return;
+  }
+  clearOperationProgressPoll(state);
+  state.timer = window.setTimeout(() => {
+    state.timer = null;
+    void pollOperationProgress(state);
+  }, Math.max(0, delay));
+}
+
+async function pollOperationProgress(state) {
+  if (state.stopped || state.polling) {
+    return;
+  }
+  state.polling = true;
+  try {
+    const payload = await requestJson(state.statusPath, {
+      method: "GET",
+      timeoutMs: OPERATION_STATUS_TIMEOUT_MS,
+    });
+    if (state.stopped) {
+      return;
+    }
+    const job = payload.job;
+    if (job?.status === "running") {
+      state.failures = 0;
+      state.jobId = job.id || state.jobId;
+    }
+    if (job && operationProgressJobIsCurrent(state, job)) {
+      state.lastProgress = job.progress || state.lastProgress;
+      renderTaskProgress(state.containers, job.progress, {
+        state:
+          job.status === "error"
+            ? "error"
+            : job.status === "success"
+              ? "success"
+              : "running",
+        statusText:
+          job.status === "error"
+            ? state.errorStatusText
+            : job.status === "success"
+              ? state.successStatusText
+              : state.runningStatusText,
+        detail:
+          job.status === "running"
+            ? state.runningDetail
+            : job.message || "",
+      });
+      if (job.status === "success" || job.status === "error") {
+        stopOperationProgressTracking(state);
+        return;
+      }
+    }
+    scheduleOperationProgressPoll(
+      state,
+      job?.status === "running"
+        ? OPERATION_STATUS_POLL_INTERVAL_MS
+        : OPERATION_STATUS_POLL_INTERVAL_MS,
+    );
+  } catch {
+    if (state.stopped) {
+      return;
+    }
+    state.failures += 1;
+    renderTaskProgress(state.containers, state.lastProgress, {
+      state: "running",
+      statusText: state.runningStatusText,
+      detail: "进度读取暂时失败，正在重试；任务仍在后台执行。",
+    });
+    scheduleOperationProgressPoll(
+      state,
+      Math.min(
+        OPERATION_STATUS_MAX_BACKOFF_MS,
+        OPERATION_STATUS_POLL_INTERVAL_MS *
+          2 ** Math.min(state.failures, 3),
+      ),
+    );
+  } finally {
+    state.polling = false;
+  }
+}
+
+async function operationProgressStatusJob(state) {
+  try {
+    const payload = await requestJson(state.statusPath, {
+      method: "GET",
+      timeoutMs: OPERATION_STATUS_TIMEOUT_MS,
+    });
+    return payload.job || null;
+  } catch {
+    return null;
+  }
+}
+
+function completedTaskProgress(progress, label) {
+  const overall = progress?.overall || {};
+  const total = progressNumber(overall.total);
+  return {
+    overall: {
+      ...overall,
+      label:
+        overall.label && overall.label !== "进行中"
+          ? overall.label
+          : "总进度",
+      current: total !== null ? total : 1,
+      total: total !== null ? total : 1,
+    },
+    stage: {
+      label,
+      current: 1,
+      total: 1,
+    },
+  };
+}
+
+function startOperationProgressTracking({
+  key,
+  statusPath,
+  containers,
+  initialProgress,
+  runningStatusText = "进行中",
+  successStatusText = "已完成",
+  errorStatusText = "失败",
+  runningDetail = "",
+}) {
+  stopOperationProgressTracking(key);
+  const state = {
+    key,
+    statusPath,
+    containers: normalizedProgressContainers(containers),
+    initialProgress,
+    lastProgress: initialProgress,
+    runningStatusText,
+    successStatusText,
+    errorStatusText,
+    runningDetail,
+    failures: 0,
+    timer: null,
+    polling: false,
+    stopped: false,
+    requestPending: true,
+    jobId: "",
+  };
+  appState.operationProgress[key] = state;
+  renderTaskProgress(state.containers, initialProgress, {
+    state: "running",
+    statusText: runningStatusText,
+    detail: runningDetail,
+  });
+  scheduleOperationProgressPoll(state, 0);
+
+  return {
+    stop() {
+      stopOperationProgressTracking(state);
+    },
+    async complete({ message = "", progress = null } = {}) {
+      state.requestPending = false;
+      state.stopped = true;
+      clearOperationProgressPoll(state);
+      const job = await operationProgressStatusJob(state);
+      if (job && (job.status === "success" || job.status === "error")) {
+        state.lastProgress = job.progress || state.lastProgress;
+        renderTaskProgress(state.containers, job.progress, {
+          state: job.status === "error" ? "error" : "success",
+          statusText:
+            job.status === "error"
+              ? errorStatusText
+              : successStatusText,
+          detail: job.message || message,
+        });
+      } else {
+        const finalProgress = completedTaskProgress(
+          progress || state.lastProgress,
+          "任务完成",
+        );
+        state.lastProgress = finalProgress;
+        renderTaskProgress(state.containers, finalProgress, {
+          state: "success",
+          statusText: successStatusText,
+          detail: message,
+        });
+      }
+      stopOperationProgressTracking(state);
+    },
+    async fail(error) {
+      state.requestPending = false;
+      state.stopped = true;
+      clearOperationProgressPoll(state);
+      const job = await operationProgressStatusJob(state);
+      if (job?.status === "error") {
+        state.lastProgress = job.progress || state.lastProgress;
+        renderTaskProgress(state.containers, job.progress, {
+          state: "error",
+          statusText: errorStatusText,
+          detail: job.message || error?.message || "任务执行失败。",
+        });
+      } else {
+        renderTaskProgress(state.containers, state.lastProgress, {
+          state: "error",
+          statusText: errorStatusText,
+          detail: error?.message || "任务执行失败，请稍后重试。",
+        });
+      }
+      stopOperationProgressTracking(state);
+    },
+  };
 }
 
 function setPageBusy(isBusy) {
@@ -4131,16 +4702,19 @@ function clearScreenshotPreviewUrls() {
 }
 
 function invalidateScreenshotResults() {
+  stopOperationProgressTracking("screenshotImport");
   appState.screenshotItems = [];
   appState.screenshotFinished = false;
   elements.screenshotResults.hidden = true;
   elements.screenshotImportOutcomes.hidden = true;
   elements.screenshotResultList.innerHTML = "";
   elements.screenshotOutcomeList.innerHTML = "";
+  resetTaskProgress(elements.screenshotTaskProgress);
   updateScreenshotControls();
 }
 
 function resetScreenshotImport() {
+  stopOperationProgressTracking("screenshotImport");
   clearScreenshotPreviewUrls();
   appState.screenshotFiles = [];
   appState.screenshotItems = [];
@@ -4155,6 +4729,7 @@ function resetScreenshotImport() {
   elements.screenshotResultList.innerHTML = "";
   elements.screenshotImportOutcomes.hidden = true;
   elements.screenshotOutcomeList.innerHTML = "";
+  resetTaskProgress(elements.screenshotTaskProgress);
   setFormFeedback(elements.screenshotFeedback);
   renderScreenshotFiles();
   updateScreenshotControls();
@@ -4676,6 +5251,27 @@ async function importSelectedScreenshots() {
     `正在导入 ${seriesIds.length} 部短剧，并检查同系列最新已发布季…`,
     "success",
   );
+  const progressTracker = startOperationProgressTracking({
+    key: "screenshotImport",
+    statusPath: "/api/screenshot-import/import/status",
+    containers: elements.screenshotTaskProgress,
+    initialProgress: {
+      overall: {
+        label: "导入任务进度",
+        current: 0,
+        total: 4,
+      },
+      stage: {
+        label: "正在提交截图导入任务",
+        current: null,
+        total: null,
+      },
+    },
+    runningStatusText: "导入中",
+    successStatusText: "导入完成",
+    errorStatusText: "导入失败",
+    runningDetail: `正在导入 ${seriesIds.length} 部短剧，并准备读取官方详情。`,
+  });
   try {
     const payload = await requestJson("/api/screenshot-import/import", {
       method: "POST",
@@ -4709,12 +5305,19 @@ async function importSelectedScreenshots() {
       resultMessage,
       hasProblems ? "error" : "success",
     );
+    if (hasProblems) {
+      await progressTracker.fail(new Error(resultMessage));
+    } else {
+      await progressTracker.complete({ message: resultMessage });
+    }
     showToast(resultMessage, hasProblems ? "error" : "success");
     await loadDashboard({ silent: true });
     elements.screenshotOutcomeTitle.focus();
   } catch (error) {
+    await progressTracker.fail(error);
     setFormFeedback(elements.screenshotFeedback, error.message);
   } finally {
+    progressTracker.stop();
     appState.screenshotImporting = false;
     setButtonBusy(elements.importScreenshots, false);
     updateScreenshotControls();
@@ -6223,6 +6826,32 @@ async function syncAccount({
     "success",
   );
   renderAccountState();
+  const progressTracker = startOperationProgressTracking({
+    key: "accountSync",
+    statusPath: "/api/account/sync/status",
+    containers: [
+      elements.accountSyncTaskProgress,
+      elements.settingsAccountSyncTaskProgress,
+    ],
+    initialProgress: {
+      overall: {
+        label: "账号同步进度",
+        current: 0,
+        total: 6,
+      },
+      stage: {
+        label: "正在提交账号同步任务",
+        current: null,
+        total: null,
+      },
+    },
+    runningStatusText: automatic ? "登录同步中" : "同步中",
+    successStatusText: "同步完成",
+    errorStatusText: "同步失败",
+    runningDetail: automatic
+      ? "登录成功，正在读取账号收藏、预约和本地追更。"
+      : "正在读取账号与本地记录，并计算双方需要新增或删除的项目。",
+  });
   try {
     const payload = await requestJson("/api/account/sync", {
       method: "POST",
@@ -6240,6 +6869,11 @@ async function syncAccount({
     renderAccountState();
     const message = payload.message || "账号同步完成。";
     const hasError = payload.result?.result === "error";
+    if (hasError) {
+      await progressTracker.fail(new Error(message));
+    } else {
+      await progressTracker.complete({ message });
+    }
     setAccountFeedback(message, hasError ? "error" : "success");
     showToast(message, hasError ? "error" : "success");
     await loadDashboard({ silent: true });
@@ -6255,10 +6889,12 @@ async function syncAccount({
       lastError: error.message,
     };
     renderAccountState();
+    await progressTracker.fail(error);
     setAccountFeedback(error.message);
     showToast(error.message, "error");
     return null;
   } finally {
+    progressTracker.stop();
     if (accountRunIsCurrent(generation)) {
       appState.account.syncing = false;
       setButtonBusy(elements.accountRefresh, false);
@@ -6378,6 +7014,11 @@ elements.openAccountImport.addEventListener("click", () => {
 elements.accountDialog.addEventListener("close", () => {
   const returnFocus = appState.account.returnFocus;
   appState.account.returnFocus = null;
+  stopOperationProgressTracking("accountSync");
+  resetTaskProgress([
+    elements.accountSyncTaskProgress,
+    elements.settingsAccountSyncTaskProgress,
+  ]);
   const loginId = appState.account.loginId;
   const smsLoginId = appState.account.smsLoginId;
   resetAccountQrLoginState();
@@ -7006,6 +7647,28 @@ function setBatchCheckRunningUi() {
   if (!appState.loading) {
     setPageBusy(true);
   }
+  renderTaskProgress(
+    elements.checkTaskProgress,
+    appState.batchCheck.lastProgress || {
+      overall: {
+        label: "已检查系列",
+        current: 0,
+        total: null,
+      },
+      stage: {
+        label: "等待后台开始检查",
+        current: 0,
+        total: 4,
+      },
+    },
+    {
+      state: "running",
+      statusText: "检查中",
+      detail:
+        appState.batchCheck.lastProgress?.detail ||
+        "检查任务已提交，正在等待后台返回进度。",
+    },
+  );
 }
 
 function finishBatchCheck(job, { announceResult = false } = {}) {
@@ -7017,6 +7680,30 @@ function finishBatchCheck(job, { announceResult = false } = {}) {
   setCheckButtonBusy(elements.checkAll, false);
   elements.checkIndicator.hidden = true;
   setPageBusy(false);
+  if (!job && !appState.batchCheck.lastProgress) {
+    resetTaskProgress(elements.checkTaskProgress);
+  } else if (job) {
+    const finalProgress =
+      job.status === "success"
+        ? completedTaskProgress(job.progress, "检查结果已保存")
+        : job.progress;
+    appState.batchCheck.lastProgress = finalProgress;
+    renderTaskProgress(elements.checkTaskProgress, finalProgress, {
+      state: job.status === "error" ? "error" : "success",
+      statusText: job.status === "error" ? "检查失败" : "检查完成",
+      detail: job.message || "",
+    });
+  } else {
+    renderTaskProgress(
+      elements.checkTaskProgress,
+      appState.batchCheck.lastProgress,
+      {
+        state: "error",
+        statusText: "检查失败",
+        detail: "没有读取到检查任务状态，请稍后重试。",
+      },
+    );
+  }
   if (announceResult && job?.message) {
     showToast(job.message, job.status === "error" ? "error" : "success");
   }
@@ -7051,6 +7738,7 @@ async function pollBatchCheckStatus() {
     if (job.status === "running") {
       appState.batchCheck.failures = 0;
       appState.batchCheck.jobId = job.id || appState.batchCheck.jobId;
+      appState.batchCheck.lastProgress = job.progress;
       setBatchCheckRunningUi();
       scheduleBatchCheckPoll();
       return;
@@ -7060,6 +7748,15 @@ async function pollBatchCheckStatus() {
     });
   } catch (error) {
     appState.batchCheck.failures += 1;
+    renderTaskProgress(
+      elements.checkTaskProgress,
+      appState.batchCheck.lastProgress,
+      {
+        state: "running",
+        statusText: "检查中",
+        detail: "进度读取暂时失败，正在重试；检查任务仍在后台执行。",
+      },
+    );
     const backoff = Math.min(
       CHECK_STATUS_MAX_BACKOFF_MS,
       CHECK_STATUS_POLL_INTERVAL_MS *
@@ -7078,6 +7775,7 @@ function watchBatchCheck({ announceResult = false } = {}) {
 }
 
 elements.checkAll.addEventListener("click", async () => {
+  appState.batchCheck.lastProgress = null;
   setBatchCheckRunningUi();
   try {
     const payload = await requestJson("/api/check", {
@@ -7086,6 +7784,10 @@ elements.checkAll.addEventListener("click", async () => {
       timeoutMs: CHECK_ALL_TIMEOUT_MS,
     });
     appState.batchCheck.jobId = payload.job?.id || "";
+    if (payload.job?.progress) {
+      appState.batchCheck.lastProgress = payload.job.progress;
+      setBatchCheckRunningUi();
+    }
     showToast(payload.message);
     watchBatchCheck({ announceResult: true });
   } catch (error) {
@@ -7093,6 +7795,15 @@ elements.checkAll.addEventListener("click", async () => {
     setCheckButtonBusy(elements.checkAll, false);
     elements.checkIndicator.hidden = true;
     setPageBusy(false);
+    renderTaskProgress(
+      elements.checkTaskProgress,
+      appState.batchCheck.lastProgress,
+      {
+        state: "error",
+        statusText: "检查失败",
+        detail: error.message,
+      },
+    );
     showToast(error.message, "error");
   }
 });

@@ -719,6 +719,119 @@ export function createRequestHandler(
 ) {
   let batchCheckJob = null;
   let batchCheckSequence = 0;
+  let operationSequence = 0;
+  let screenshotImportJob = null;
+  let accountImportJob = null;
+  let accountSyncJob = null;
+
+  function operationJobSnapshot(job) {
+    if (!job) {
+      return null;
+    }
+    return {
+      id: job.id,
+      status: job.status,
+      startedAt: job.startedAt,
+      completedAt: job.completedAt,
+      progress: job.progress,
+      result: job.result,
+      message: job.message,
+    };
+  }
+
+  function startOperationJob(prefix, message, progress = null) {
+    return {
+      id: `${prefix}_${Date.now()}_${++operationSequence}`,
+      status: "running",
+      startedAt: new Date().toISOString(),
+      completedAt: null,
+      progress,
+      result: null,
+      message,
+    };
+  }
+
+  function updateOperationProgress(job, progress) {
+    if (!job || job.status !== "running" || !progress) {
+      return;
+    }
+    job.progress = progress;
+  }
+
+  function completeOperationProgress(job, label) {
+    if (!job) {
+      return;
+    }
+    const progress = job.progress || {};
+    const overall = progress.overall || {};
+    const total = Number(overall.total);
+    const current = Number(overall.current);
+    const finalTotal = Number.isFinite(total)
+      ? Math.max(0, total)
+      : Number.isFinite(current)
+        ? Math.max(0, current)
+        : 1;
+    job.progress = {
+      ...progress,
+      overall: {
+        ...overall,
+        label:
+          overall.label && overall.label !== "进行中"
+            ? overall.label
+            : "总进度",
+        current: finalTotal,
+        total: finalTotal,
+      },
+      stage: {
+        ...progress.stage,
+        label,
+        current: 1,
+        total: 1,
+      },
+    };
+  }
+
+  function stopOperationProgress(job, label) {
+    if (!job) {
+      return;
+    }
+    const progress = job.progress || {};
+    job.progress = {
+      ...progress,
+      stage: {
+        ...progress.stage,
+        label,
+        current: 1,
+        total: 1,
+      },
+    };
+  }
+
+  function completeOperationJob(
+    job,
+    { result = null, message = "任务已完成。" } = {},
+  ) {
+    job.status = "success";
+    job.completedAt = new Date().toISOString();
+    job.result = result;
+    job.message = message;
+  }
+
+  function failOperationJob(job, error, fallbackMessage) {
+    job.status = "error";
+    job.completedAt = new Date().toISOString();
+    job.message =
+      error?.statusCode && error.statusCode < 500
+        ? error.message
+        : fallbackMessage;
+  }
+
+  function operationBusyError(message) {
+    const error = new Error(message);
+    error.code = "OPERATION_BUSY";
+    error.statusCode = 429;
+    return error;
+  }
 
   function batchCheckMessage(result) {
     const skippedCompleted = result.skippedCompleted || 0;
@@ -772,17 +885,41 @@ export function createRequestHandler(
       status: job.status,
       startedAt: job.startedAt,
       completedAt: job.completedAt,
+      progress: job.progress,
       result: job.result,
       message: job.message,
     };
   }
 
-  function startBatchCheckJob() {
+  async function startBatchCheckJob() {
+    let subscriptions = [];
+    try {
+      const snapshot = await service.store.read();
+      subscriptions = Array.isArray(snapshot.subscriptions)
+        ? snapshot.subscriptions
+        : [];
+    } catch {
+      // The check itself will report the authoritative count once it starts.
+    }
+    const totalProgressUnits = subscriptions.length + 4;
     const job = {
       id: `check_${Date.now()}_${++batchCheckSequence}`,
       status: "running",
       startedAt: new Date().toISOString(),
       completedAt: null,
+      progress: {
+        overall: {
+          label: "检查进度",
+          current: 1,
+          total: totalProgressUnits,
+        },
+        stage: {
+          label: "等待后台开始检查",
+          current: 0,
+          total: 4,
+        },
+        detail: `已读取 ${subscriptions.length} 部系列，检查任务已开始。`,
+      },
       result: null,
       message: "检查正在后台进行。",
     };
@@ -792,12 +929,15 @@ export function createRequestHandler(
         notify: true,
         discover: true,
         forceDiscovery: true,
+      }, (progress) => {
+        updateOperationProgress(job, progress);
       })
       .then((result) => {
         job.status = "success";
         job.completedAt = new Date().toISOString();
         job.result = result;
         job.message = batchCheckMessage(result);
+        completeOperationProgress(job, "检查结果已保存");
       })
       .catch(async (error) => {
         job.status = "error";
@@ -806,6 +946,7 @@ export function createRequestHandler(
           error?.statusCode && error.statusCode < 500
             ? error.message
             : "检查失败，请稍后重试。";
+        stopOperationProgress(job, "检查已停止");
         await recordSystemLog(systemLog, {
           category: "check",
           action: "check.failed",
@@ -1243,6 +1384,39 @@ export function createRequestHandler(
 
       if (
         request.method === "GET" &&
+        pathname === "/api/screenshot-import/import/status"
+      ) {
+        sendJson(response, 200, {
+          ok: true,
+          job: operationJobSnapshot(screenshotImportJob),
+        });
+        return;
+      }
+
+      if (
+        request.method === "GET" &&
+        pathname === "/api/account/import/status"
+      ) {
+        sendJson(response, 200, {
+          ok: true,
+          job: operationJobSnapshot(accountImportJob),
+        });
+        return;
+      }
+
+      if (
+        request.method === "GET" &&
+        pathname === "/api/account/sync/status"
+      ) {
+        sendJson(response, 200, {
+          ok: true,
+          job: operationJobSnapshot(accountSyncJob),
+        });
+        return;
+      }
+
+      if (
+        request.method === "GET" &&
         pathname === "/api/account/status"
       ) {
         sendJson(response, 200, {
@@ -1334,17 +1508,51 @@ export function createRequestHandler(
         request.method === "POST" &&
         pathname === "/api/account/sync"
       ) {
+        if (accountSyncJob?.status === "running") {
+          throw operationBusyError("账号同步正在进行，请稍候。");
+        }
         const body = await readJsonBody(request);
-        const result = await accountSyncService.sync({
-          trigger: accountSyncTrigger(body.trigger),
-        });
-        sendJson(response, 200, {
-          ok: true,
-          result,
-          account: accountService.status(),
-          sync: await accountSyncService.status(),
-          message: result.message,
-        });
+        const job = startOperationJob(
+          "account_sync",
+          "账号同步正在后台进行。",
+          {
+            overall: {
+              label: "账号同步进度",
+              current: 0,
+              total: 6,
+            },
+            stage: {
+              label: "正在准备账号同步",
+              current: null,
+              total: null,
+            },
+          },
+        );
+        accountSyncJob = job;
+        try {
+          const result = await accountSyncService.sync(
+            {
+              trigger: accountSyncTrigger(body.trigger),
+            },
+            (progress) => {
+              updateOperationProgress(job, progress);
+            },
+          );
+          completeOperationJob(job, {
+            result,
+            message: result.message,
+          });
+          sendJson(response, 200, {
+            ok: true,
+            result,
+            account: accountService.status(),
+            sync: await accountSyncService.status(),
+            message: result.message,
+          });
+        } catch (error) {
+          failOperationJob(job, error, "账号同步失败，请稍后重试。");
+          throw error;
+        }
         return;
       }
 
@@ -1352,18 +1560,51 @@ export function createRequestHandler(
         request.method === "POST" &&
         pathname === "/api/account/import"
       ) {
+        if (accountImportJob?.status === "running") {
+          throw operationBusyError("账号导入正在进行，请稍候。");
+        }
         const body = await readJsonBody(request);
         const seriesIds = accountImportSeriesIds(body.seriesIds);
-        const result = await screenshotImport.importSeriesIds(
-          seriesIds,
-          service,
+        const job = startOperationJob(
+          "account_import",
+          "账号导入正在后台进行。",
+          {
+            overall: {
+              label: "导入任务进度",
+              current: 0,
+              total: 4,
+            },
+            stage: {
+              label: "正在准备账号导入",
+              current: null,
+              total: null,
+            },
+          },
         );
-        await recordImportOutcomes(systemLog, result, "account");
-        sendJson(response, 200, {
-          ok: true,
-          result,
-          message: importResultMessage(result),
-        });
+        accountImportJob = job;
+        try {
+          const result = await screenshotImport.importSeriesIds(
+            seriesIds,
+            service,
+            (progress) => {
+              updateOperationProgress(job, progress);
+            },
+          );
+          await recordImportOutcomes(systemLog, result, "account");
+          const message = importResultMessage(result);
+          completeOperationJob(job, {
+            result,
+            message,
+          });
+          sendJson(response, 200, {
+            ok: true,
+            result,
+            message,
+          });
+        } catch (error) {
+          failOperationJob(job, error, "账号导入失败，请稍后重试。");
+          throw error;
+        }
         return;
       }
 
@@ -1583,17 +1824,50 @@ export function createRequestHandler(
         request.method === "POST" &&
         pathname === "/api/screenshot-import/import"
       ) {
+        if (screenshotImportJob?.status === "running") {
+          throw operationBusyError("截图导入正在进行，请稍候。");
+        }
         const body = await readJsonBody(request);
-        const result = await screenshotImport.importSeriesIds(
-          body.seriesIds,
-          service,
+        const job = startOperationJob(
+          "screenshot_import",
+          "截图导入正在后台进行。",
+          {
+            overall: {
+              label: "导入任务进度",
+              current: 0,
+              total: 4,
+            },
+            stage: {
+              label: "正在准备截图导入",
+              current: null,
+              total: null,
+            },
+          },
         );
-        await recordImportOutcomes(systemLog, result, "screenshot");
-        sendJson(response, 200, {
-          ok: true,
-          result,
-          message: importResultMessage(result),
-        });
+        screenshotImportJob = job;
+        try {
+          const result = await screenshotImport.importSeriesIds(
+            body.seriesIds,
+            service,
+            (progress) => {
+              updateOperationProgress(job, progress);
+            },
+          );
+          await recordImportOutcomes(systemLog, result, "screenshot");
+          const message = importResultMessage(result);
+          completeOperationJob(job, {
+            result,
+            message,
+          });
+          sendJson(response, 200, {
+            ok: true,
+            result,
+            message,
+          });
+        } catch (error) {
+          failOperationJob(job, error, "截图导入失败，请稍后重试。");
+          throw error;
+        }
         return;
       }
 
@@ -1696,7 +1970,7 @@ export function createRequestHandler(
       if (request.method === "POST" && pathname === "/api/check") {
         await readJsonBody(request);
         const running = batchCheckJob?.status === "running";
-        const job = running ? batchCheckJob : startBatchCheckJob();
+        const job = running ? batchCheckJob : await startBatchCheckJob();
         sendJson(response, 202, {
           ok: true,
           accepted: !running,
@@ -1767,6 +2041,8 @@ export function createRequestHandler(
             discover: true,
             forceDiscovery: true,
             forceCompletedCheck: true,
+            latestSeasonOnly: true,
+            includeRecommendationCandidates: false,
           });
           const skippedMessage =
             result.skipped === "completed"

@@ -802,6 +802,17 @@ async function mapWithConcurrency(items, limit, worker) {
   return results;
 }
 
+function reportOperationProgress(callback, progress) {
+  if (typeof callback !== "function") {
+    return;
+  }
+  try {
+    callback(progress);
+  } catch {
+    // Progress reporting must never interrupt the import itself.
+  }
+}
+
 async function ensureLanguageDirectory() {
   const directory = await fs.mkdtemp(
     path.join(os.tmpdir(), "hongguo-tessdata-"),
@@ -1303,7 +1314,7 @@ export class ScreenshotImportService {
     );
   }
 
-  async importSeriesIds(seriesIds, service) {
+  async importSeriesIds(seriesIds, service, onProgress = null) {
     if (this.importing) {
       throw new ScreenshotImportError(
         "已有导入任务正在执行，请等待完成。",
@@ -1349,17 +1360,56 @@ export class ScreenshotImportService {
     this.importing = true;
     const outcomesBySeriesId = new Map();
     const subscriptions = new Map();
+    let preparedCount = 0;
+    let addedCount = 0;
+    let checkedCount = 0;
+    const emitProgress = ({
+      currentTitle = "",
+      overallCurrent,
+      stageLabel,
+      stageCurrent,
+      stageTotal = null,
+    }) => {
+      reportOperationProgress(onProgress, {
+        overall: {
+          label: "导入任务进度",
+          current: Math.min(4, Math.max(0, overallCurrent)),
+          total: 4,
+          currentTitle,
+        },
+        stage: {
+          label: stageLabel,
+          current: stageTotal === null ? null : stageCurrent,
+          total: stageTotal,
+        },
+      });
+    };
+    emitProgress({
+      overallCurrent: 0,
+      stageLabel: `正在读取官方详情 0 / ${normalized.length}`,
+      stageCurrent: 0,
+      stageTotal: normalized.length,
+    });
     try {
       const prepared = await mapWithConcurrency(
         normalized,
         SERIES_DETAIL_CONCURRENCY,
         async (seriesId) => {
           try {
-            return {
+            const result = {
               seriesId,
               detail: await this.getSeriesDetail(seriesId),
               error: null,
             };
+            preparedCount += 1;
+            emitProgress({
+              overallCurrent:
+                preparedCount === normalized.length ? 1 : 0,
+              stageLabel: `正在读取官方详情 ${preparedCount} / ${normalized.length}`,
+              stageCurrent: preparedCount,
+              stageTotal: normalized.length,
+            });
+            return result;
           } catch (error) {
             outcomesBySeriesId.set(seriesId, {
               seriesId,
@@ -1367,6 +1417,14 @@ export class ScreenshotImportService {
               subscriptionId: null,
               title: "",
               message: error?.message || "读取官方详情失败。",
+            });
+            preparedCount += 1;
+            emitProgress({
+              overallCurrent:
+                preparedCount === normalized.length ? 1 : 0,
+              stageLabel: `正在读取官方详情 ${preparedCount} / ${normalized.length}`,
+              stageCurrent: preparedCount,
+              stageTotal: normalized.length,
             });
             return { seriesId, detail: null, error };
           }
@@ -1450,11 +1508,26 @@ export class ScreenshotImportService {
             });
           }
         }
+        addedCount += 1;
+        emitProgress({
+          currentTitle: primary.detail.title || "",
+          overallCurrent: addedCount === groups.size ? 2 : 1,
+          stageLabel: `正在加入追更 ${addedCount} / ${groups.size}`,
+          stageCurrent: addedCount,
+          stageTotal: groups.size,
+        });
       }
 
       const subscriptionIds = [...subscriptions.keys()];
-      let checkedCount = 0;
       let checkErrors = 0;
+      emitProgress({
+        overallCurrent: 2,
+        stageLabel: subscriptionIds.length
+          ? `正在核对导入系列的最新季 0 / ${subscriptionIds.length}`
+          : "本次没有需要核对的系列",
+        stageCurrent: 0,
+        stageTotal: subscriptionIds.length,
+      });
       if (subscriptionIds.length) {
         const checkOptions = {
           notify: false,
@@ -1466,11 +1539,33 @@ export class ScreenshotImportService {
           const checkResult = await service.checkSubscriptions(
             subscriptionIds,
             checkOptions,
+            (progress) => {
+              checkedCount = Math.min(
+                subscriptionIds.length,
+                Math.max(
+                  0,
+                  Number(progress?.overall?.current) || 0,
+                ),
+              );
+              emitProgress({
+                currentTitle:
+                  progress?.overall?.currentTitle || "",
+                overallCurrent: 2,
+                stageLabel:
+                  progress?.stage?.label ||
+                  "正在核对导入系列的最新季",
+                stageCurrent: checkedCount,
+                stageTotal: subscriptionIds.length,
+              });
+            },
           );
-          checkedCount = checkResult.checkedSubscriptions || 0;
+          checkedCount = Math.min(
+            subscriptionIds.length,
+            checkResult.checkedSubscriptions || 0,
+          );
           checkErrors = checkResult.failedSubscriptions || 0;
         } else {
-          for (const subscriptionId of subscriptionIds) {
+          for (const [index, subscriptionId] of subscriptionIds.entries()) {
             try {
               const result = await service.checkSubscription(
                 subscriptionId,
@@ -1483,10 +1578,24 @@ export class ScreenshotImportService {
             } catch {
               checkErrors += 1;
             }
+            checkedCount = index + 1;
+            emitProgress({
+              currentTitle: subscriptions.get(subscriptionId) || "",
+              overallCurrent: 2,
+              stageLabel: `正在核对最新季 ${checkedCount} / ${subscriptionIds.length}`,
+              stageCurrent: checkedCount,
+              stageTotal: subscriptionIds.length,
+            });
           }
         }
       }
 
+      emitProgress({
+        overallCurrent: 3,
+        stageLabel: "正在整理导入结果",
+        stageCurrent: 1,
+        stageTotal: 1,
+      });
       const outcomes = normalized.map(
         (seriesId) =>
           outcomesBySeriesId.get(seriesId) || {
@@ -1497,6 +1606,18 @@ export class ScreenshotImportService {
             message: "未能完成导入。",
           },
       );
+      reportOperationProgress(onProgress, {
+        overall: {
+          label: "导入任务进度",
+          current: 4,
+          total: 4,
+        },
+        stage: {
+          label: "导入完成",
+          current: 1,
+          total: 1,
+        },
+      });
       return {
         outcomes,
         importedCount: outcomes.filter((item) => item.status === "imported")
