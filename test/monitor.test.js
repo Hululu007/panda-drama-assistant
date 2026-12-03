@@ -10,6 +10,7 @@ const ROOT_ID = "7694653385668037657";
 const NEXT_ID = "7694653385668037658";
 const OTHER_ID = "7694653385668037659";
 const SHELL_ID = "7694653385668037660";
+const ALIAS_SHELL_ID = "7694653385668037661";
 const GROUP_A = "7698938199183215640";
 const GROUP_B = "7698938199183215641";
 
@@ -49,6 +50,7 @@ async function createHarness({
   rootRecommendations = [],
   fetchAlbumSeries = null,
   fetchAlbumSeriesBatch = null,
+  fetchSeriesMeta = null,
   fetchSeriesProgressBatch = null,
   sendNotifications = null,
   now = () => new Date("2026-10-27T08:00:00.000Z"),
@@ -69,6 +71,7 @@ async function createHarness({
   const notifications = [];
   const albumCalls = [];
   const detailCalls = [];
+  const metaCalls = [];
   const resolveSharedCalls = [];
   const fetchDetail = async (seriesId, options = {}) => {
     detailCalls.push({ seriesId, options });
@@ -127,6 +130,15 @@ async function createHarness({
     store,
     fetchDetail,
     fetchAlbumSeries: loadAlbumSeries,
+    fetchSeriesMeta: fetchSeriesMeta
+      ? async (seriesId, options = {}) => {
+          metaCalls.push({ seriesId, options });
+          return fetchSeriesMeta(seriesId, options);
+        }
+      : async (seriesId) => {
+          metaCalls.push({ seriesId, options: {} });
+          return { seriesId, title: "" };
+        },
     ...(fetchAlbumSeriesBatch ? { fetchAlbumSeriesBatch } : {}),
     ...(fetchSeriesProgressBatch ? { fetchSeriesProgressBatch } : {}),
     resolveShared: async (input, options = {}) => {
@@ -154,6 +166,7 @@ async function createHarness({
     albumCalls,
     albumSeriesIds,
     detailCalls,
+    metaCalls,
     resolveSharedCalls,
     accountService,
   };
@@ -3615,7 +3628,7 @@ test("placeholder schedule lookup fills a favorite shell and marks it checked", 
   assert.equal(result.errors, 0);
   assert.equal(scheduleCalls.length, 1);
   assert.deepEqual(scheduleCalls[0], [
-    { seriesId: SHELL_ID, title: "测试短剧" },
+    { seriesId: SHELL_ID, title: "测试短剧第二季" },
   ]);
   const state = await harness.store.read();
   assert.deepEqual(
@@ -3630,6 +3643,74 @@ test("placeholder schedule lookup fills a favorite shell and marks it checked", 
       scheduleCheckedAt: "2026-11-27T08:00:00.000Z",
     },
   );
+});
+
+test("placeholder seasons use official full titles for aliases and schedule lookup", async () => {
+  const scheduleCalls = [];
+  const accountService = {
+    status: () => ({
+      authenticated: true,
+      snapshot: {
+        categories: {
+          favorites: {
+            status: "ok",
+            items: [{ seriesId: ROOT_ID }],
+          },
+        },
+      },
+    }),
+    requireCredentials: () => ({ cookieHeader: "sessionid=test" }),
+    fetchPlaceholderSchedules: async (_credentials, candidates) => {
+      scheduleCalls.push(candidates);
+      return new Map();
+    },
+  };
+  const officialTitles = new Map([
+    [SHELL_ID, "测试短剧第十六季"],
+    [ALIAS_SHELL_ID, "测试短剧之新篇"],
+  ]);
+  const harness = await createHarness({
+    accountService,
+    fetchSeriesMeta: async (seriesId) => ({
+      seriesId,
+      title: officialTitles.get(seriesId) || "",
+    }),
+    fetchAlbumSeries: async () => ({
+      publishedSeriesIds: [ROOT_ID],
+      unpublishedSeasons: [
+        { seriesId: SHELL_ID, seasonIndex: 16 },
+        { seriesId: ALIAS_SHELL_ID, seasonIndex: 17 },
+      ],
+      unpublishedSeasonCount: 2,
+      declaredSeasonCount: 18,
+      itemCount: 18,
+    }),
+  });
+  await harness.service.addSubscription(ROOT_ID);
+  const subscriptionId = (await harness.store.read()).subscriptions[0].id;
+
+  const result = await harness.service.checkSubscription(subscriptionId, {
+    notify: false,
+    discover: true,
+    forceDiscovery: true,
+    trigger: "manual",
+  });
+
+  assert.equal(result.errors, 0);
+  assert.deepEqual(
+    harness.metaCalls.map((call) => call.seriesId),
+    [SHELL_ID, ALIAS_SHELL_ID],
+  );
+  assert.deepEqual(scheduleCalls, [
+    [
+      { seriesId: SHELL_ID, title: "测试短剧第十六季" },
+      { seriesId: ALIAS_SHELL_ID, title: "测试短剧之新篇" },
+    ],
+  ]);
+  const seasons = (await harness.store.read()).subscriptions[0].discovery
+    .unpublishedSeasons;
+  assert.equal(seasons[0].title, "测试短剧第十六季");
+  assert.equal(seasons[1].title, "测试短剧之新篇");
 });
 
 test("placeholder schedule lookup works before the account snapshot is loaded", async () => {
@@ -3678,7 +3759,7 @@ test("placeholder schedule lookup works before the account snapshot is loaded", 
 
   assert.equal(result.errors, 0);
   assert.deepEqual(scheduleCalls, [
-    [{ seriesId: SHELL_ID, title: "测试短剧" }],
+    [{ seriesId: SHELL_ID, title: "测试短剧第二季" }],
   ]);
   const season = (await harness.store.read()).subscriptions[0].discovery
     .unpublishedSeasons[0];
@@ -3728,7 +3809,7 @@ test("placeholder schedule lookup skips a loaded snapshot without the tracked se
   assert.deepEqual(scheduleCalls, []);
 });
 
-test("placeholder schedules are looked up at most once per calendar day", async () => {
+test("automatic placeholder schedules are looked up at most once per calendar day", async () => {
   const scheduleCalls = [];
   let now = new Date("2026-11-27T08:00:00.000Z");
   const accountService = {
@@ -3776,6 +3857,7 @@ test("placeholder schedules are looked up at most once per calendar day", async 
     notify: false,
     discover: true,
     forceDiscovery: true,
+    trigger: "cron",
   });
   assert.equal(scheduleCalls.length, 0);
 
@@ -3784,8 +3866,83 @@ test("placeholder schedules are looked up at most once per calendar day", async 
     notify: false,
     discover: true,
     forceDiscovery: true,
+    trigger: "cron",
   });
   assert.equal(scheduleCalls.length, 1);
+});
+
+test("manual placeholder schedule lookup bypasses the daily cache", async () => {
+  const scheduleCalls = [];
+  const now = new Date("2026-11-27T08:00:00.000Z");
+  const accountService = {
+    status: () => ({
+      authenticated: true,
+      snapshot: {
+        categories: {
+          favorites: {
+            status: "ok",
+            items: [{ seriesId: ROOT_ID }],
+          },
+        },
+      },
+    }),
+    requireCredentials: () => ({ cookieHeader: "sessionid=test" }),
+    fetchPlaceholderSchedules: async (_credentials, candidates) => {
+      scheduleCalls.push(candidates);
+      return new Map([
+        [
+          SHELL_ID,
+          {
+            seriesId: SHELL_ID,
+            schedulePublishAt: "2026-12-15T00:00:00.000Z",
+            scheduleDateKey: "2026-12-15",
+            scheduleText: "预计 12 月 15 日上线",
+            scheduleCheckedAt: now.toISOString(),
+            scheduleError: null,
+          },
+        ],
+      ]);
+    },
+  };
+  const harness = await createHarness({
+    accountService,
+    now: () => now,
+    fetchAlbumSeries: async () => ({
+      publishedSeriesIds: [ROOT_ID],
+      unpublishedSeasons: [{ seriesId: SHELL_ID, seasonIndex: 10 }],
+      unpublishedSeasonCount: 1,
+      declaredSeasonCount: 10,
+      itemCount: 10,
+    }),
+  });
+  await harness.service.addSubscription(ROOT_ID);
+  const subscriptionId = (await harness.store.read()).subscriptions[0].id;
+  await harness.store.mutate((state) => {
+    state.subscriptions[0].discovery.unpublishedSeasons = [
+      {
+        seriesId: SHELL_ID,
+        seasonIndex: 10,
+        scheduleDateKey: "2026-12-08",
+        scheduleText: "预计 12 月 8 日上线",
+        scheduleCheckedAt: "2026-11-27T01:00:00.000Z",
+      },
+    ];
+  });
+
+  await harness.service.checkSubscription(subscriptionId, {
+    notify: false,
+    discover: true,
+    forceDiscovery: true,
+    trigger: "manual",
+  });
+
+  assert.deepEqual(scheduleCalls, [
+    [{ seriesId: SHELL_ID, title: "测试短剧第十季" }],
+  ]);
+  const season = (await harness.store.read()).subscriptions[0].discovery
+    .unpublishedSeasons[0];
+  assert.equal(season.scheduleDateKey, "2026-12-15");
+  assert.equal(season.scheduleText, "预计 12 月 15 日上线");
 });
 
 test("a placeholder schedule lookup failure keeps the last known launch date", async () => {

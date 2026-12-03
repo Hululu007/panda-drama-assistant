@@ -19,7 +19,8 @@ async function temporaryLogDirectory(t) {
 
 test("event logs split by Shanghai day, paginate, and deduplicate on reload", async (t) => {
   const directory = await temporaryLogDirectory(t);
-  const store = new EventLogStore(directory);
+  const now = () => new Date("2026-10-30T06:00:00.000Z");
+  const store = new EventLogStore(directory, { now });
   await store.appendEvents([
     {
       id: "event-1",
@@ -82,7 +83,7 @@ test("event logs split by Shanghai day, paginate, and deduplicate on reload", as
     ["event-1", "event-2", "event-3"],
   );
 
-  const reopened = new EventLogStore(directory);
+  const reopened = new EventLogStore(directory, { now });
   const reloaded = await reopened.readPage({ offset: 0, limit: 10 });
   assert.equal(reloaded.total, 3);
   assert.deepEqual(

@@ -2473,54 +2473,22 @@ function renderSeasonDetails(seasons, latestSeason) {
   `;
 }
 
-function upcomingSeasonInfo(subscription) {
-  const discovery =
-    subscription?.discovery && typeof subscription.discovery === "object"
-      ? subscription.discovery
-      : {};
-  const seasons = Array.isArray(discovery.unpublishedSeasons)
-    ? discovery.unpublishedSeasons
-    : [];
-  let latest = null;
-  for (const season of seasons) {
-    if (!season || typeof season !== "object") {
-      continue;
-    }
-    const seasonIndex = Number(season.seasonIndex);
-    const latestIndex = Number(latest?.seasonIndex);
-    const hasSeasonIndex =
-      Number.isInteger(seasonIndex) && seasonIndex > 0;
-    const latestHasSeasonIndex =
-      Number.isInteger(latestIndex) && latestIndex > 0;
-    if (
-      !latest ||
-      (hasSeasonIndex &&
-        (!latestHasSeasonIndex || seasonIndex > latestIndex))
-    ) {
-      latest = season;
-    }
+function upcomingSeasonLabel(season) {
+  const title = String(season?.title || "").trim();
+  if (title) {
+    return title;
   }
+  const seasonIndex = Number(season?.seasonIndex);
+  return Number.isInteger(seasonIndex) && seasonIndex > 0
+    ? `第${seasonIndex}季`
+    : "最新季";
+}
 
-  const unpublishedSeasonCount = Math.max(
-    Number(discovery.unpublishedSeasonCount) || 0,
-    Array.isArray(discovery.unpublishedSeriesIds)
-      ? discovery.unpublishedSeriesIds.length
-      : 0,
-    seasons.length,
-  );
-  if (!latest && unpublishedSeasonCount === 0) {
-    return null;
-  }
+function upcomingSeasonScheduleLabel(season) {
+  let scheduleLabel = String(season?.scheduleText || "").trim();
 
-  const seasonIndex = Number(latest?.seasonIndex);
-  const seasonLabel =
-    Number.isInteger(seasonIndex) && seasonIndex > 0
-      ? `第${seasonIndex}季`
-      : "最新季";
-  let scheduleLabel = String(latest?.scheduleText || "").trim();
-
-  if (!scheduleLabel && latest?.schedulePublishAt) {
-    const date = new Date(latest.schedulePublishAt);
+  if (!scheduleLabel && season?.schedulePublishAt) {
+    const date = new Date(season.schedulePublishAt);
     if (!Number.isNaN(date.getTime())) {
       const parts = Object.fromEntries(
         new Intl.DateTimeFormat("zh-CN", {
@@ -2537,7 +2505,7 @@ function upcomingSeasonInfo(subscription) {
   }
 
   const scheduleDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
-    String(latest?.scheduleDateKey || ""),
+    String(season?.scheduleDateKey || ""),
   );
   if (!scheduleLabel && scheduleDateMatch) {
     scheduleLabel = `预计${Number(scheduleDateMatch[2])}月${Number(
@@ -2545,31 +2513,80 @@ function upcomingSeasonInfo(subscription) {
     )}日上线`;
   }
 
-  return {
-    seasonLabel,
-    scheduleLabel: scheduleLabel || "已确认，等待上线日期",
-  };
+  return scheduleLabel || "已确认，等待上线日期";
 }
 
-function subscriptionSeasonContext(subscription, latestSeason) {
-  const upcomingSeason = upcomingSeasonInfo(subscription);
-  if (upcomingSeason) {
-    return {
+function upcomingSeasonInfos(subscription) {
+  const discovery =
+    subscription?.discovery && typeof subscription.discovery === "object"
+      ? subscription.discovery
+      : {};
+  const seasons = Array.isArray(discovery.unpublishedSeasons)
+    ? discovery.unpublishedSeasons
+    : [];
+  const infos = [];
+  for (const season of seasons) {
+    if (!season || typeof season !== "object") {
+      continue;
+    }
+    const seasonIndex = Number(season.seasonIndex);
+    infos.push({
+      seasonLabel: upcomingSeasonLabel(season),
+      scheduleLabel: upcomingSeasonScheduleLabel(season),
+      seasonIndex:
+        Number.isInteger(seasonIndex) && seasonIndex > 0
+          ? seasonIndex
+          : Number.MAX_SAFE_INTEGER,
+    });
+  }
+
+  const unpublishedSeasonCount = Math.max(
+    Number(discovery.unpublishedSeasonCount) || 0,
+    Array.isArray(discovery.unpublishedSeriesIds)
+      ? discovery.unpublishedSeriesIds.length
+      : 0,
+    seasons.length,
+  );
+  if (!infos.length) {
+    return unpublishedSeasonCount
+      ? [
+          {
+            seasonLabel: "最新季",
+            scheduleLabel: "已确认，等待上线日期",
+          },
+        ]
+      : [];
+  }
+
+  return infos
+    .sort((left, right) => left.seasonIndex - right.seasonIndex)
+    .map(({ seasonLabel, scheduleLabel }) => ({
+      seasonLabel,
+      scheduleLabel,
+    }));
+}
+
+function subscriptionSeasonContexts(subscription, latestSeason) {
+  const upcomingSeasons = upcomingSeasonInfos(subscription);
+  if (upcomingSeasons.length) {
+    return upcomingSeasons.map((upcomingSeason) => ({
       kind: "upcoming",
       iconName: "calendar-clock",
       text: `${upcomingSeason.seasonLabel} · ${upcomingSeason.scheduleLabel}`,
-    };
+    }));
   }
 
   const updateRule = seasonUpdateRule(latestSeason);
   if (!updateRule) {
-    return null;
+    return [];
   }
-  return {
-    kind: "rule",
-    iconName: "update-list",
-    text: `更新规则 · ${updateRule}`,
-  };
+  return [
+    {
+      kind: "rule",
+      iconName: "update-list",
+      text: `更新规则 · ${updateRule}`,
+    },
+  ];
 }
 
 function renderSubscription(subscription) {
@@ -2578,7 +2595,7 @@ function renderSubscription(subscription) {
     subscription.seasons.find(
       (season) => season.seriesId === subscription.latestSeasonId,
     ) || subscription.seasons[0];
-  const seasonContext = subscriptionSeasonContext(
+  const seasonContexts = subscriptionSeasonContexts(
     subscription,
     latestSeason,
   );
@@ -2629,14 +2646,22 @@ function renderSubscription(subscription) {
           </h3>
           ${renderLatestSubscriptionUpdate(subscription)}
           ${
-            seasonContext
+            seasonContexts.length
               ? `
-                <span class="subscription-row__context subscription-row__context--${escapeHtml(
-                  seasonContext.kind,
-                )}">
-                  ${icon(seasonContext.iconName)}
-                  <span>${escapeHtml(seasonContext.text)}</span>
-                </span>
+                <div class="subscription-row__contexts">
+                  ${seasonContexts
+                    .map(
+                      (seasonContext) => `
+                        <span class="subscription-row__context subscription-row__context--${escapeHtml(
+                          seasonContext.kind,
+                        )}">
+                          ${icon(seasonContext.iconName)}
+                          <span>${escapeHtml(seasonContext.text)}</span>
+                        </span>
+                      `,
+                    )
+                    .join("")}
+                </div>
               `
               : ""
           }
@@ -7839,7 +7864,6 @@ function notificationItemMarkup(item, displayLabel) {
   const definition = notificationTypeDefinitions[item.type];
   const titleId = `notification-title-${item.id}`;
   const toggleId = `notification-enabled-${item.id}`;
-  const status = notificationItemStatus(item);
   const index = appState.notificationItems.findIndex(
     (entry) => entry.id === item.id,
   );
@@ -7922,10 +7946,6 @@ function notificationItemMarkup(item, displayLabel) {
         </div>
       </div>
       <div class="notification-summary-card__footer">
-        <span
-          class="notification-item__status ${status.className}"
-          data-notification-status
-        >${status.label}</span>
         <label class="channel-toggle notification-summary-card__toggle" for="${toggleId}">
           <input
             id="${toggleId}"

@@ -430,6 +430,7 @@ import { filterCalendarEntries } from "./calendar-filters.js";
       seen.add(seriesId);
       seasons.push({
         seriesId,
+        title: normalizeWhitespace(source.title || source.series_title),
         seasonIndex: finiteNumber(source.seasonIndex ?? source.season_index),
         coverUrl: safeImageUrl(
           source.coverUrl || source.series_cover,
@@ -456,6 +457,7 @@ import { filterCalendarEntries } from "./calendar-filters.js";
       seen.add(seriesId);
       seasons.push({
         seriesId,
+        title: "",
         seasonIndex: null,
         coverUrl: "",
         schedulePublishAt: null,
@@ -474,6 +476,7 @@ import { filterCalendarEntries } from "./calendar-filters.js";
     for (let index = seasons.length; index < declaredCount; index += 1) {
       seasons.push({
         seriesId: null,
+        title: "",
         seasonIndex: null,
         coverUrl: "",
         schedulePublishAt: null,
@@ -1034,7 +1037,7 @@ import { filterCalendarEntries } from "./calendar-filters.js";
           subscriptionId: String(subscription.id),
           seasonId: placeholder.seriesId || null,
           seriesTitle: placeholderInfo.seriesTitle,
-          seasonTitle: "",
+          seasonTitle: placeholder.title || "",
           seasonLabel,
           seasonIndex: placeholder.seasonIndex,
           episodeCount: null,
@@ -1687,14 +1690,32 @@ import { filterCalendarEntries } from "./calendar-filters.js";
     `;
   }
 
+  function calendarEntryDisplayTitle(entry) {
+    const seriesTitle =
+      normalizeWhitespace(entry?.seriesTitle) || "未命名短剧";
+    const seasonLabel = normalizeWhitespace(entry?.seasonLabel);
+    const seasonTitle = normalizeWhitespace(entry?.seasonTitle);
+
+    if (
+      seasonTitle &&
+      (!seasonLabel ||
+        seasonTitle.includes(seasonLabel) ||
+        seasonTitle !== seriesTitle)
+    ) {
+      return seasonTitle;
+    }
+
+    const title = seasonTitle || seriesTitle;
+    return seasonLabel && !title.includes(seasonLabel)
+      ? `${title}${seasonLabel}`
+      : title;
+  }
+
   function entryCardHtml(entry) {
     const type = entry.type === "update"
       ? updateTypeMeta(entry)
       : typeMeta(entry.type);
-    const seasonSubtitle =
-      entry.seasonTitle && entry.seasonTitle !== entry.seriesTitle
-        ? entry.seasonTitle
-        : "";
+    const displayTitle = calendarEntryDisplayTitle(entry);
     const metaText = entryMetaText(entry);
     const linkUrl = safeLinkUrl(entry.detailUrl);
     const timeText =
@@ -1716,7 +1737,7 @@ import { filterCalendarEntries } from "./calendar-filters.js";
         class="calendar-entry calendar-entry--${escapeHtml(entry.type)} calendar-entry--${escapeHtml(
           entry.kind,
         )}${entry.estimated ? " calendar-entry--estimated" : ""}"
-        aria-label="${escapeHtml(`${type.label}：${entry.seriesTitle}`)}"
+        aria-label="${escapeHtml(`${type.label}：${displayTitle}`)}"
       >
         ${coverHtml(entry)}
         <div class="calendar-entry__body">
@@ -1734,15 +1755,8 @@ import { filterCalendarEntries } from "./calendar-filters.js";
             }
           </div>
           <h3 class="calendar-entry__title">${escapeHtml(
-            entry.seriesTitle,
+            displayTitle,
           )}</h3>
-          ${
-            seasonSubtitle
-              ? `<p class="calendar-entry__subtitle">${escapeHtml(
-                  seasonSubtitle,
-                )}</p>`
-              : ""
-          }
           ${
             metaText
               ? `<p class="calendar-entry__meta">${escapeHtml(

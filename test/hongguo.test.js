@@ -69,6 +69,7 @@ function seriesMetaPayload(overrides = {}) {
       [seriesId]: {
         video_data: {
           series_id_str: seriesId,
+          series_title: "测试短剧第五季",
           series_status: 0,
           episode_cnt: 55,
           episode_total_cnt: 55,
@@ -159,6 +160,7 @@ test("parseOfficialSeriesMeta reads the official update schedule", () => {
   );
 
   assert.equal(meta.seriesId, "7694653385668037657");
+  assert.equal(meta.title, "测试短剧第五季");
   assert.equal(meta.status, "updating");
   assert.equal(meta.episodeCount, 55);
   assert.equal(meta.totalEpisodeCount, 55);
@@ -178,6 +180,7 @@ test("parseOfficialSeriesMeta reads a single video_data response", () => {
   );
 
   assert.equal(meta.seriesId, seriesId);
+  assert.equal(meta.title, "测试短剧第五季");
   assert.equal(meta.status, "updating");
   assert.equal(meta.episodeCount, 55);
   assert.equal(meta.rightText, "更新至55集");

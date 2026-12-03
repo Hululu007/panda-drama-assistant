@@ -23,6 +23,7 @@ import {
 import {
   fetchAlbumSeriesInfoBatch,
   fetchAlbumSeriesInfo,
+  fetchOfficialSeriesMeta,
   fetchSeriesProgressBatch,
   fetchSeriesDetail,
   resolveSharedSeries,
@@ -77,6 +78,42 @@ const SUMMARY_EVENT_TYPES = new Set([
   EVENT_TYPE.SEASON,
   EVENT_TYPE.COMPLETED,
 ]);
+const CHINESE_DIGITS = "零一二三四五六七八九";
+
+function chineseNumberText(value) {
+  const number = Number(value);
+  if (!Number.isInteger(number) || number <= 0) {
+    return "";
+  }
+  if (number < 10) {
+    return CHINESE_DIGITS[number];
+  }
+  if (number < 20) {
+    return `十${number === 10 ? "" : CHINESE_DIGITS[number % 10]}`;
+  }
+  if (number < 100) {
+    const ones = number % 10;
+    return `${CHINESE_DIGITS[Math.floor(number / 10)]}十${
+      ones ? CHINESE_DIGITS[ones] : ""
+    }`;
+  }
+  if (number < 1000) {
+    const remainder = number % 100;
+    return `${CHINESE_DIGITS[Math.floor(number / 100)]}百${
+      remainder
+        ? remainder < 10
+          ? `零${CHINESE_DIGITS[remainder]}`
+          : chineseNumberText(remainder)
+        : ""
+    }`;
+  }
+  return String(number);
+}
+
+function placeholderScheduleQueryTitle(seriesTitle, seasonIndex) {
+  const seasonText = chineseNumberText(seasonIndex);
+  return seasonText ? `${seriesTitle}第${seasonText}季` : seriesTitle;
+}
 
 export class ReminderError extends Error {
   constructor(message, code = "REMINDER_ERROR", statusCode = 400) {
@@ -272,6 +309,7 @@ function mergeUnpublishedSeasonSchedules(nextSeasons, previousSeasons) {
     }
     const merged = { ...season };
     for (const key of [
+      "title",
       "schedulePublishAt",
       "scheduleDateKey",
       "scheduleText",
@@ -283,6 +321,39 @@ function mergeUnpublishedSeasonSchedules(nextSeasons, previousSeasons) {
       }
     }
     return merged;
+  });
+}
+
+async function resolveUnpublishedSeasonTitles(seasons, fetchSeriesMeta) {
+  const missingTitles = seasons.filter(
+    (season) => season.seriesId && !normalizeWhitespace(season.title),
+  );
+  if (!missingTitles.length) {
+    return seasons;
+  }
+  const resolvedTitles = await mapWithConcurrency(
+    missingTitles,
+    NETWORK_CONCURRENCY,
+    async (season) => {
+      try {
+        const meta = await fetchSeriesMeta(season.seriesId);
+        return {
+          seriesId: season.seriesId,
+          title: normalizeWhitespace(meta?.title || ""),
+        };
+      } catch {
+        return { seriesId: season.seriesId, title: "" };
+      }
+    },
+  );
+  const titleById = new Map(
+    resolvedTitles
+      .filter((item) => item.title)
+      .map((item) => [item.seriesId, item.title]),
+  );
+  return seasons.map((season) => {
+    const title = titleById.get(season.seriesId);
+    return title ? { ...season, title } : season;
   });
 }
 
@@ -1590,6 +1661,7 @@ export class ReminderService {
     fetchDetail = fetchSeriesDetail,
     fetchAlbumSeries = fetchAlbumSeriesInfo,
     fetchAlbumSeriesBatch = null,
+    fetchSeriesMeta = fetchOfficialSeriesMeta,
     fetchSeriesProgressBatch: progressBatchFetcher = null,
     resolveShared = resolveSharedSeries,
     sendNotifications = sendNotificationChannels,
@@ -1641,6 +1713,10 @@ export class ReminderService {
       ? (seriesIds) =>
           resolvedAlbumSeriesBatch(seriesIds, { requestScheduler })
       : resolvedAlbumSeriesBatch;
+    this.fetchSeriesMeta = requestScheduler
+      ? (seriesId) =>
+          fetchSeriesMeta(seriesId, { requestScheduler })
+      : fetchSeriesMeta;
     this.fetchSeriesProgressBatch = resolvedProgressBatch
       ? requestScheduler
         ? (seriesIds) =>
@@ -3365,14 +3441,23 @@ export class ReminderService {
     const previousUnpublishedSeasons = normalizeUnpublishedSeasons(
       subscription.discovery?.unpublishedSeasons,
     );
-    const pendingMergedUnpublishedSeasons = mergeUnpublishedSeasonSchedules(
+    let pendingMergedUnpublishedSeasons = mergeUnpublishedSeasonSchedules(
       albumMetadata.unpublishedSeasons,
       previousUnpublishedSeasons,
     );
+    if (shouldDiscover && pendingMergedUnpublishedSeasons.length) {
+      pendingMergedUnpublishedSeasons =
+        await resolveUnpublishedSeasonTitles(
+          pendingMergedUnpublishedSeasons,
+          this.fetchSeriesMeta,
+        );
+    }
     const subscriptionIsFavorite = subscriptionIsInAccountFavorites(
       subscription,
       placeholderScheduleScope.favoriteSeriesIds,
     );
+    const forcePlaceholderScheduleRefresh =
+      forceDiscovery && trigger !== "cron";
     let placeholderSchedules = new Map();
     if (
       placeholderScheduleScope.allowed &&
@@ -3391,11 +3476,17 @@ export class ReminderService {
         .filter(
           (season) =>
             currentSeriesTitle &&
-            !placeholderScheduleCheckedToday(season, checkedAt),
+            (forcePlaceholderScheduleRefresh ||
+              !placeholderScheduleCheckedToday(season, checkedAt)),
         )
         .map((season) => ({
           seriesId: season.seriesId,
-          title: currentSeriesTitle,
+          title:
+            normalizeWhitespace(season.title) ||
+            placeholderScheduleQueryTitle(
+              currentSeriesTitle,
+              season.seasonIndex,
+            ),
         }));
       if (scheduleCandidates.length) {
         try {
@@ -3794,6 +3885,9 @@ export class ReminderService {
             }
             return {
               ...season,
+              ...(!season.title && result.title
+                ? { title: result.title }
+                : {}),
               ...(result.schedulePublishAt
                 ? { schedulePublishAt: result.schedulePublishAt }
                 : season.schedulePublishAt

@@ -202,6 +202,7 @@ test("album metadata preserves official placeholder seasons", () => {
     unpublishedSeasons: [
       {
         seriesId: shellId,
+        title: "测试短剧之新篇",
         seasonIndex: 8,
         coverUrl: "https://example.com/cover.jpg",
       },
@@ -212,6 +213,7 @@ test("album metadata preserves official placeholder seasons", () => {
   assert.deepEqual(album.unpublishedSeasons, [
     {
       seriesId: shellId,
+      title: "测试短剧之新篇",
       seasonIndex: 8,
       coverUrl: "https://example.com/cover.jpg",
     },

@@ -639,6 +639,12 @@ export function parseOfficialSeriesMeta(payload, seriesId) {
   );
   return {
     seriesId: expectedSeriesId,
+    title: normalizeWhitespace(
+      videoData.series_title ||
+        videoData.series_name ||
+        videoData.title ||
+        "",
+    ),
     episodeCount,
     totalEpisodeCount,
     status: normalizeSeriesStatus(videoData.series_status),

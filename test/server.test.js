@@ -887,6 +887,17 @@ test("notification settings reuse channel markup when the tab is reopened", asyn
     styles,
     /\.notification-settings-view:not\(\[hidden\]\)[\s\S]{0,80}animation:/,
   );
+
+  const cardSource = appScript.match(
+    /(function notificationItemMarkup\(item, displayLabel\) \{[\s\S]*?\n\})/,
+  )?.[1];
+  assert.ok(cardSource);
+  assert.doesNotMatch(cardSource, /data-notification-status/);
+  assert.doesNotMatch(styles, /\.notification-summary-card\.is-enabled::before/);
+  assert.match(
+    styles,
+    /\.channel-toggle input:checked \+ \.channel-toggle__track \{\s*background: var\(--color-success\);/,
+  );
 });
 
 test("season cards use the shared completion label and only show real update rules", async () => {
@@ -928,23 +939,31 @@ test("season cards use the shared completion label and only show real update rul
   );
 });
 
-test("watchlist shows the latest unpublished season schedule", async () => {
+test("watchlist shows every unpublished season schedule", async () => {
   const [appScript, styles] = await Promise.all([
     fs.readFile(path.join(ROOT_DIR, "public", "app.js"), "utf8"),
     fs.readFile(path.join(ROOT_DIR, "public", "styles.css"), "utf8"),
   ]);
-  const helperSource = appScript.match(
-    /(function upcomingSeasonInfo\(subscription\) \{[\s\S]*?\n\})\n\nfunction renderSubscription/,
+  const labelSource = appScript.match(
+    /(function upcomingSeasonLabel\(season\) \{[\s\S]*?\n\})/,
   )?.[1];
-  assert.ok(helperSource);
-  const upcomingSeasonInfo = new Function(
+  const scheduleSource = appScript.match(
+    /(function upcomingSeasonScheduleLabel\(season\) \{[\s\S]*?\n\})/,
+  )?.[1];
+  const infosSource = appScript.match(
+    /(function upcomingSeasonInfos\(subscription\) \{[\s\S]*?\n\})/,
+  )?.[1];
+  assert.ok(labelSource);
+  assert.ok(scheduleSource);
+  assert.ok(infosSource);
+  const upcomingSeasonInfos = new Function(
     "APP_TIME_ZONE",
-    `${helperSource}\nreturn upcomingSeasonInfo;`,
+    `${labelSource}\n${scheduleSource}\n${infosSource}\nreturn upcomingSeasonInfos;`,
   )("Asia/Shanghai");
 
-  assert.equal(upcomingSeasonInfo({}), null);
+  assert.deepEqual(upcomingSeasonInfos({}), []);
   assert.deepEqual(
-    upcomingSeasonInfo({
+    upcomingSeasonInfos({
       discovery: {
         unpublishedSeasonCount: 1,
         unpublishedSeasons: [
@@ -956,63 +975,110 @@ test("watchlist shows the latest unpublished season schedule", async () => {
         ],
       },
     }),
-    {
-      seasonLabel: "第8季",
-      scheduleLabel: "预计11月28日上线",
-    },
+    [
+      {
+        seasonLabel: "第8季",
+        scheduleLabel: "预计11月28日上线",
+      },
+    ],
   );
   assert.deepEqual(
-    upcomingSeasonInfo({
+    upcomingSeasonInfos({
       discovery: {
         unpublishedSeasonCount: 1,
         unpublishedSeasons: [{ seasonIndex: 6 }],
       },
     }),
-    {
-      seasonLabel: "第6季",
-      scheduleLabel: "已确认，等待上线日期",
-    },
+    [
+      {
+        seasonLabel: "第6季",
+        scheduleLabel: "已确认，等待上线日期",
+      },
+    ],
   );
   assert.deepEqual(
-    upcomingSeasonInfo({
+    upcomingSeasonInfos({
       discovery: {
         unpublishedSeasonCount: 2,
         unpublishedSeasons: [
           {
             seasonIndex: 4,
+            title: "测试短剧第四季",
             scheduleText: "预计11月28日上线",
           },
           {
             seasonIndex: 5,
+            title: "测试短剧第五季",
             schedulePublishAt: "2026-12-30T16:00:00.000Z",
           },
         ],
       },
     }),
-    {
-      seasonLabel: "第5季",
-      scheduleLabel: "预计12月31日上线",
-    },
+    [
+      {
+        seasonLabel: "测试短剧第四季",
+        scheduleLabel: "预计11月28日上线",
+      },
+      {
+        seasonLabel: "测试短剧第五季",
+        scheduleLabel: "预计12月31日上线",
+      },
+    ],
   );
   assert.deepEqual(
-    upcomingSeasonInfo({
+    upcomingSeasonInfos({
       discovery: {
         unpublishedSeasonCount: 1,
         unpublishedSeriesIds: ["7709434632843824152"],
       },
     }),
-    {
-      seasonLabel: "最新季",
-      scheduleLabel: "已确认，等待上线日期",
-    },
+    [
+      {
+        seasonLabel: "最新季",
+        scheduleLabel: "已确认，等待上线日期",
+      },
+    ],
+  );
+  assert.deepEqual(
+    upcomingSeasonInfos({
+      discovery: {
+        unpublishedSeasonCount: 2,
+        unpublishedSeasons: [
+          {
+            seasonIndex: 16,
+            title: "万妖图录传第十六季",
+            schedulePublishAt: "2026-12-18T16:00:00.000Z",
+          },
+          {
+            seasonIndex: 17,
+            title: "万妖图录传之云州异客",
+            schedulePublishAt: "2026-12-04T16:10:00.000Z",
+          },
+        ],
+      },
+    }),
+    [
+      {
+        seasonLabel: "万妖图录传第十六季",
+        scheduleLabel: "预计12月19日上线",
+      },
+      {
+        seasonLabel: "万妖图录传之云州异客",
+        scheduleLabel: "预计12月5日上线",
+      },
+    ],
   );
   assert.match(
     appScript,
-    /function subscriptionSeasonContext\(subscription, latestSeason\)[\s\S]*?const upcomingSeason = upcomingSeasonInfo\(subscription\);[\s\S]*?const updateRule = seasonUpdateRule\(latestSeason\);[\s\S]*?text: `更新规则 · \$\{updateRule\}`/,
+    /function subscriptionSeasonContexts\(subscription, latestSeason\)[\s\S]*?const upcomingSeasons = upcomingSeasonInfos\(subscription\);[\s\S]*?const updateRule = seasonUpdateRule\(latestSeason\);[\s\S]*?text: `更新规则 · \$\{updateRule\}`/,
   );
   assert.match(
     appScript,
-    /class="subscription-row__context subscription-row__context--\$\{escapeHtml\(\s*seasonContext\.kind,\s*\)\}"/,
+    /seasonContexts\.length[\s\S]*?subscription-row__context subscription-row__context--\$\{escapeHtml\(\s*seasonContext\.kind,\s*\)\}/,
+  );
+  assert.match(
+    styles,
+    /\.subscription-row__contexts\s*\{[\s\S]*?gap: 4px;[\s\S]*?margin-top: 6px;/,
   );
   assert.match(
     styles,
@@ -1029,7 +1095,7 @@ test("watchlist season context falls back to the latest update rule", async () =
     /(function seasonUpdateRule\(season\) \{[\s\S]*?\n\})/,
   )?.[1];
   const contextSource = appScript.match(
-    /(function subscriptionSeasonContext\(subscription, latestSeason\) \{[\s\S]*?\n\})/,
+    /(function subscriptionSeasonContexts\(subscription, latestSeason\) \{[\s\S]*?\n\})/,
   )?.[1];
   assert.ok(updateRuleSource);
   assert.ok(contextSource);
@@ -1037,45 +1103,51 @@ test("watchlist season context falls back to the latest update rule", async () =
   const seasonUpdateRule = new Function(
     `${updateRuleSource}\nreturn seasonUpdateRule;`,
   )();
-  const createContext = (upcomingSeasonInfo) =>
+  const createContexts = (upcomingSeasonInfos) =>
     new Function(
-      "upcomingSeasonInfo",
+      "upcomingSeasonInfos",
       "seasonUpdateRule",
-      `${contextSource}\nreturn subscriptionSeasonContext;`,
-    )(upcomingSeasonInfo, seasonUpdateRule);
+      `${contextSource}\nreturn subscriptionSeasonContexts;`,
+    )(upcomingSeasonInfos, seasonUpdateRule);
 
-  const noUpcomingSeason = createContext(() => null);
+  const noUpcomingSeason = createContexts(() => []);
   assert.deepEqual(
     noUpcomingSeason(
       {},
       { status: "updating", updateRule: " 每日10:00更新15集 " },
     ),
-    {
-      kind: "rule",
-      iconName: "update-list",
-      text: "更新规则 · 每日10:00更新15集",
-    },
+    [
+      {
+        kind: "rule",
+        iconName: "update-list",
+        text: "更新规则 · 每日10:00更新15集",
+      },
+    ],
   );
-  assert.equal(
+  assert.deepEqual(
     noUpcomingSeason({}, { status: "completed", updateRule: "每日更新" }),
-    null,
+    [],
   );
-  assert.equal(
+  assert.deepEqual(
     noUpcomingSeason({}, { status: "updating", updateRule: " " }),
-    null,
+    [],
   );
 
-  const withUpcomingSeason = createContext(() => ({
-    seasonLabel: "第8季",
-    scheduleLabel: "预计12月1日上线",
-  }));
+  const withUpcomingSeason = createContexts(() => [
+    {
+      seasonLabel: "第8季",
+      scheduleLabel: "预计12月1日上线",
+    },
+  ]);
   assert.deepEqual(
     withUpcomingSeason({}, { status: "updating", updateRule: "每周更新" }),
-    {
-      kind: "upcoming",
-      iconName: "calendar-clock",
-      text: "第8季 · 预计12月1日上线",
-    },
+    [
+      {
+        kind: "upcoming",
+        iconName: "calendar-clock",
+        text: "第8季 · 预计12月1日上线",
+      },
+    ],
   );
 });
 
@@ -2272,6 +2344,12 @@ test("calendar page is served and linked from every primary page", async (t) => 
   assert.match(script, /bucket\.estimatedUpdates/);
   assert.match(script, /calendar-date-dot--estimated/);
   assert.match(script, /calendar-entry--estimated/);
+  assert.match(script, /function calendarEntryDisplayTitle\(entry\)/);
+  assert.match(script, /seasonTitle: placeholder\.title \|\| ""/);
+  assert.match(
+    script,
+    /const displayTitle = calendarEntryDisplayTitle\(entry\)/,
+  );
   assert.match(script, /官方更新规则/);
   assert.match(script, /fetching/);
   assert.match(script, /calendar-week-timeline__group/);

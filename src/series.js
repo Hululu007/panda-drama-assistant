@@ -442,6 +442,16 @@ export function normalizeUnpublishedSeasons(values) {
         source.coverUrl || source.series_cover || "",
       ),
     };
+    const title = normalizeWhitespace(
+      source.title ||
+        source.seasonTitle ||
+        source.series_title ||
+        source.series_name ||
+        "",
+    );
+    if (title) {
+      season.title = title;
+    }
     if (schedulePublishAt) {
       season.schedulePublishAt = schedulePublishAt;
     }
