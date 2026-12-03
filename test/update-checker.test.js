@@ -25,6 +25,7 @@ test("compareVersions handles v prefixes and missing patch versions", () => {
 test("UpdateChecker reports an available GitHub release", async () => {
   const checker = new UpdateChecker({
     currentVersion: "1.14.0",
+    installedVersionProvider: () => "1.14.0",
     timeoutMs: 5_000,
     now: () => Date.parse("2026-11-28T00:00:00.000Z"),
     fetchImpl: async () =>
@@ -47,6 +48,7 @@ test("UpdateChecker reports an available GitHub release", async () => {
 test("UpdateChecker reports when the installed version is current", async () => {
   const checker = new UpdateChecker({
     currentVersion: "1.15.0",
+    installedVersionProvider: () => "1.15.0",
     fetchImpl: async () =>
       jsonResponse({
         tag_name: "v1.15.0",
@@ -59,9 +61,56 @@ test("UpdateChecker reports when the installed version is current", async () => 
   assert.equal(result.message, "当前已是最新版本。");
 });
 
+test("UpdateChecker reports an installed version waiting for restart", async () => {
+  const checker = new UpdateChecker({
+    currentVersion: "1.16.0",
+    installedVersionProvider: () => "1.17.0",
+    fetchImpl: async () =>
+      jsonResponse({
+        tag_name: "v1.17.0",
+        html_url:
+          "https://github.com/Pandazznb/panda-drama-assistant/releases/tag/v1.17.0",
+      }),
+  });
+
+  const result = await checker.check();
+  assert.equal(result.available, false);
+  assert.equal(result.currentVersion, "1.16.0");
+  assert.equal(result.installedVersion, "1.17.0");
+  assert.equal(result.restartRequired, true);
+  assert.equal(result.latestVersion, "1.17.0");
+  assert.equal(
+    result.message,
+    "本地已安装 1.17.0，重启短剧助手后生效。",
+  );
+});
+
+test("UpdateChecker compares releases with the installed version", async () => {
+  const checker = new UpdateChecker({
+    currentVersion: "1.16.0",
+    installedVersionProvider: () => "1.17.0",
+    fetchImpl: async () =>
+      jsonResponse({
+        tag_name: "v1.18.0",
+        html_url:
+          "https://github.com/Pandazznb/panda-drama-assistant/releases/tag/v1.18.0",
+      }),
+  });
+
+  const result = await checker.check();
+  assert.equal(result.available, true);
+  assert.equal(result.installedVersion, "1.17.0");
+  assert.equal(result.restartRequired, true);
+  assert.equal(
+    result.message,
+    "发现新版本 1.18.0。本地 1.17.0 将在重启短剧助手后生效。",
+  );
+});
+
 test("UpdateChecker handles a repository with no published release", async () => {
   const checker = new UpdateChecker({
     currentVersion: "1.14.0",
+    installedVersionProvider: () => "1.14.0",
     releasesUrl: "https://example.com/releases",
     fetchImpl: async () => jsonResponse({}, 404),
   });

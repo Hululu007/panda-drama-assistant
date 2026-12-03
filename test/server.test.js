@@ -829,7 +829,7 @@ test("cover cache endpoint serves immutable images and retries without caching e
 
   const workerResponse = await fetch(`${harness.origin}/sw.js`);
   const worker = await workerResponse.text();
-  assert.match(worker, /shell-v75/);
+  assert.match(worker, /shell-v77/);
   assert.match(worker, /"\/cover-image\.js"/);
 });
 
@@ -3577,6 +3577,8 @@ test("system update endpoints expose version info and run a check", async (t) =>
     info() {
       return {
         version: "1.14.0",
+        installedVersion: "1.14.0",
+        restartRequired: false,
         repositoryUrl:
           "https://github.com/Pandazznb/panda-drama-assistant",
         releasesUrl:
@@ -3589,6 +3591,8 @@ test("system update endpoints expose version info and run a check", async (t) =>
         ok: true,
         available: true,
         currentVersion: "1.14.0",
+        installedVersion: "1.14.0",
+        restartRequired: false,
         latestVersion: "1.15.0",
         releaseUrl:
           "https://github.com/Pandazznb/panda-drama-assistant/releases/tag/v1.15.0",

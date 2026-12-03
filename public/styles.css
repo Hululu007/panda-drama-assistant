@@ -3947,6 +3947,12 @@ a.latest-season__title .icon {
   border-color: var(--color-success-border);
 }
 
+.settings-system__version.is-pending {
+  color: var(--color-warning-ink);
+  background: var(--color-warning-soft);
+  border-color: var(--color-warning-border);
+}
+
 .settings-security__summary {
   color: var(--color-ink-soft);
   font-size: 0.8125rem;
@@ -4124,6 +4130,12 @@ a.latest-season__title .icon {
   color: var(--color-danger);
   background: var(--color-danger-soft);
   border-color: color-mix(in srgb, var(--color-danger) 32%, transparent);
+}
+
+.settings-system__update-state.is-pending {
+  color: var(--color-warning-ink);
+  background: var(--color-warning-soft);
+  border-color: var(--color-warning-border);
 }
 
 .settings-system__release-link {

@@ -1,8 +1,7 @@
 import fs from "node:fs";
 
-const packageJson = JSON.parse(
-  fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-);
+const packageJsonUrl = new URL("../package.json", import.meta.url);
+const packageJson = JSON.parse(fs.readFileSync(packageJsonUrl, "utf8"));
 
 export const APP_VERSION = String(packageJson.version || "0.0.0");
 export const APP_REPOSITORY_URL =
@@ -18,6 +17,17 @@ function normalizeVersion(value) {
     .trim()
     .match(/^v?(\d+(?:\.\d+){0,3})(?:[-+].*)?$/i);
   return match?.[1] || "";
+}
+
+function readInstalledVersion() {
+  try {
+    const installedPackage = JSON.parse(
+      fs.readFileSync(packageJsonUrl, "utf8"),
+    );
+    return normalizeVersion(installedPackage.version) || APP_VERSION;
+  } catch {
+    return APP_VERSION;
+  }
 }
 
 function versionParts(value) {
@@ -51,6 +61,7 @@ function updateError(code, message) {
 export class UpdateChecker {
   constructor({
     currentVersion = APP_VERSION,
+    installedVersionProvider = readInstalledVersion,
     repositoryUrl = APP_REPOSITORY_URL,
     releasesUrl = APP_RELEASES_URL,
     fetchImpl = globalThis.fetch,
@@ -58,6 +69,10 @@ export class UpdateChecker {
     now = () => Date.now(),
   } = {}) {
     this.currentVersion = currentVersion;
+    this.installedVersionProvider =
+      typeof installedVersionProvider === "function"
+        ? installedVersionProvider
+        : () => installedVersionProvider;
     this.repositoryUrl = repositoryUrl;
     this.releasesUrl = releasesUrl;
     this.fetchImpl = fetchImpl;
@@ -65,9 +80,21 @@ export class UpdateChecker {
     this.now = now;
   }
 
-  info() {
+  localVersionInfo() {
+    const installedVersion =
+      normalizeVersion(this.installedVersionProvider()) ||
+      this.currentVersion;
     return {
       version: this.currentVersion,
+      installedVersion,
+      restartRequired:
+        compareVersions(installedVersion, this.currentVersion) !== 0,
+    };
+  }
+
+  info() {
+    return {
+      ...this.localVersionInfo(),
       repositoryUrl: this.repositoryUrl,
       releasesUrl: this.releasesUrl,
     };
@@ -83,6 +110,7 @@ export class UpdateChecker {
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+    const localVersion = this.localVersionInfo();
     try {
       const response = await this.fetchImpl(LATEST_RELEASE_API, {
         headers: {
@@ -96,12 +124,16 @@ export class UpdateChecker {
         return {
           ok: true,
           available: false,
-          currentVersion: this.currentVersion,
-          latestVersion: this.currentVersion,
+          currentVersion: localVersion.version,
+          installedVersion: localVersion.installedVersion,
+          restartRequired: localVersion.restartRequired,
+          latestVersion: localVersion.installedVersion,
           releaseUrl: this.releasesUrl,
           publishedAt: null,
           checkedAt: new Date(this.now()).toISOString(),
-          message: "GitHub 上暂时没有正式版本。",
+          message: localVersion.restartRequired
+            ? `本地已安装 ${localVersion.installedVersion}，重启短剧助手后生效。`
+            : "GitHub 上暂时没有正式版本。",
         };
       }
       if (!response.ok) {
@@ -139,11 +171,21 @@ export class UpdateChecker {
         );
       }
       const available =
-        compareVersions(latestVersion, this.currentVersion) > 0;
+        compareVersions(latestVersion, localVersion.installedVersion) > 0;
+      let message = "当前已是最新版本。";
+      if (available) {
+        message = localVersion.restartRequired
+          ? `发现新版本 ${latestVersion}。本地 ${localVersion.installedVersion} 将在重启短剧助手后生效。`
+          : `发现新版本 ${latestVersion}。`;
+      } else if (localVersion.restartRequired) {
+        message = `本地已安装 ${localVersion.installedVersion}，重启短剧助手后生效。`;
+      }
       return {
         ok: true,
         available,
-        currentVersion: this.currentVersion,
+        currentVersion: localVersion.version,
+        installedVersion: localVersion.installedVersion,
+        restartRequired: localVersion.restartRequired,
         latestVersion,
         releaseUrl:
           String(release.html_url || "").startsWith("https://")
@@ -151,9 +193,7 @@ export class UpdateChecker {
             : this.releasesUrl,
         publishedAt: release.published_at || null,
         checkedAt: new Date(this.now()).toISOString(),
-        message: available
-          ? `发现新版本 ${latestVersion}。`
-          : "当前已是最新版本。",
+        message,
       };
     } catch (error) {
       if (error?.name === "AbortError") {

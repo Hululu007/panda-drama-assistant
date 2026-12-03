@@ -336,6 +336,8 @@ const elements = {
   logoutAccess: document.querySelector("#logout-access"),
   systemVersion: document.querySelector("#system-version"),
   systemVersionDetail: document.querySelector("#system-version-detail"),
+  systemInstalledRow: document.querySelector("#system-installed-row"),
+  systemInstalledVersion: document.querySelector("#system-installed-version"),
   systemUpdateStatus: document.querySelector("#system-update-status"),
   systemUpdateLink: document.querySelector("#system-update-link"),
   systemRepositoryLink: document.querySelector("#system-repository-link"),
@@ -8132,6 +8134,8 @@ async function saveAccessCredentials() {
 
 function renderSystemSettingsInfo(info) {
   const version = String(info?.version || "").trim();
+  const installedVersion = String(info?.installedVersion || "").trim();
+  const restartRequired = Boolean(info?.restartRequired);
   const repositoryUrl = safeHttpsUrl(info?.repositoryUrl);
   const releasesUrl = safeHttpsUrl(info?.releasesUrl);
   appState.systemSettings.info = {
@@ -8139,7 +8143,14 @@ function renderSystemSettingsInfo(info) {
     ...info,
   };
   elements.systemVersion.textContent = version ? `v${version}` : "版本未知";
+  elements.systemVersion.classList.toggle("is-pending", restartRequired);
+  elements.systemVersion.title = restartRequired
+    ? `已安装 v${installedVersion || version}，重启后生效`
+    : "";
   elements.systemVersionDetail.textContent = version || "—";
+  elements.systemInstalledRow.hidden = !restartRequired;
+  elements.systemInstalledVersion.textContent =
+    restartRequired && installedVersion ? installedVersion : "—";
   if (repositoryUrl) {
     elements.systemRepositoryLink.href = repositoryUrl;
   }
@@ -8167,7 +8178,13 @@ async function loadSystemSettings({ force = false } = {}) {
     });
     renderSystemSettingsInfo(info);
     appState.systemSettings.loaded = true;
-    elements.systemUpdateStatus.textContent = "尚未检查更新。";
+    elements.systemUpdateStatus.classList.toggle(
+      "is-pending",
+      Boolean(info.restartRequired),
+    );
+    elements.systemUpdateStatus.textContent = info.restartRequired
+      ? `本地已安装 v${info.installedVersion}，重启短剧助手后生效。`
+      : "尚未检查更新。";
   } catch (error) {
     elements.systemVersion.textContent = "读取失败";
     elements.systemUpdateStatus.textContent = error.message;
@@ -8192,8 +8209,14 @@ async function checkSystemUpdate() {
     renderSystemSettingsInfo({
       ...(appState.systemSettings.info || {}),
       version: result.currentVersion,
+      installedVersion: result.installedVersion,
+      restartRequired: result.restartRequired,
     });
     appState.systemSettings.loaded = true;
+    elements.systemUpdateStatus.classList.toggle(
+      "is-pending",
+      Boolean(result.restartRequired),
+    );
     elements.systemUpdateStatus.textContent = result.message;
     if (result.available) {
       const releaseUrl = safeHttpsUrl(result.releaseUrl);
@@ -9081,7 +9104,7 @@ function setSettingsTab(
   if (nextTab === "security") {
     void loadAccessSecurityStatus();
   } else if (nextTab === "system") {
-    void loadSystemSettings();
+    void loadSystemSettings({ force: true });
   }
 
   if (focusFirstField) {
