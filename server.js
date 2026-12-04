@@ -18,6 +18,7 @@ import { RankingsService } from "./src/rankings.js";
 import { UpstreamRequestScheduler } from "./src/request-scheduler.js";
 import { ScreenshotImportService } from "./src/screenshot-import.js";
 import { SystemLogStore } from "./src/system-log.js";
+import { TelegramBotService } from "./src/telegram-bot.js";
 import {
   SqliteStateStore,
   databaseFileForStateFile,
@@ -2286,6 +2287,7 @@ export async function createApplication({
   imageCache = null,
   accessAuth = null,
   updateChecker = null,
+  telegramBot = null,
 } = {}) {
   const legacyStateFile = path.resolve(
     stateFile ||
@@ -2371,6 +2373,17 @@ export async function createApplication({
       screenshotImport: resolvedScreenshotImport,
       systemLog,
     });
+  const resolvedTelegramBot =
+    telegramBot ||
+    new TelegramBotService({
+      store,
+      service,
+      accountService: resolvedAccountService,
+      accountSyncService: resolvedAccountSyncService,
+      eventLog: store.eventLog,
+      systemLog,
+      logger: (entry) => systemLog.append(entry),
+    });
   const server = http.createServer(
     createRequestHandler(
       service,
@@ -2399,6 +2412,7 @@ export async function createApplication({
     imageCache: resolvedImageCache,
     accessAuth: resolvedAccessAuth,
     updateChecker: resolvedUpdateChecker,
+    telegramBot: resolvedTelegramBot,
     eventLog: store.eventLog,
     systemLog,
     requestScheduler: resolvedRequestScheduler,
@@ -2417,6 +2431,7 @@ async function main() {
     screenshotImport,
     accountService,
     accountSyncService,
+    telegramBot,
     server,
     databaseFile,
   } = await createApplication();
@@ -2429,6 +2444,7 @@ async function main() {
   server.listen(port, host, async () => {
     await service.start();
     await accountSyncService.start();
+    telegramBot.start();
     console.log(
       `${APP_NAME}已启动：http://${host}:${port}（SQLite：${databaseFile}）`,
     );
@@ -2442,6 +2458,7 @@ async function main() {
     shuttingDown = true;
     service.stop();
     accountSyncService.stop();
+    await telegramBot.stop();
     await accountService.stop();
     await screenshotImport.stop();
     server.close(async () => {
