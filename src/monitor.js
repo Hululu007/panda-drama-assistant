@@ -811,11 +811,15 @@ function notificationTemplateCopy(
   { defaultTitle, defaultBody, variables },
 ) {
   const template = state.settings.notificationTemplates?.[type] || {};
+  const templateVariables = {
+    ...variables,
+    defaultTitle,
+  };
   const renderedTitle = template.title
-    ? renderNotificationTemplate(template.title, variables)
+    ? renderNotificationTemplate(template.title, templateVariables)
     : "";
   const renderedBody = template.body
-    ? renderNotificationTemplate(template.body, variables)
+    ? renderNotificationTemplate(template.body, templateVariables)
     : "";
   return {
     title: renderedTitle.trim() ? renderedTitle.trim() : defaultTitle,
@@ -882,15 +886,23 @@ function notificationUpdateVariables(subscription, item) {
     Number.isFinite(Number(baselineEpisodeCount))
       ? Math.max(0, episodeCount - Number(baselineEpisodeCount))
       : 0;
-  const updated = notificationTimeParts(
-    notificationContentUpdateMs(subscription, item),
+  const contentUpdateMs = notificationContentUpdateMs(subscription, item);
+  const updated = notificationTimeParts(contentUpdateMs);
+  const compactUpdatedAt = formatCompactNotificationTime(contentUpdateMs);
+  const notificationItemTitleValue = notificationItemTitle(
+    subscription,
+    item,
   );
+  const compactUpdateDetailValue = compactUpdateDetail(subscription, item);
+  const episodeChangeText =
+    item.type === EVENT_TYPE.EPISODE && addedEpisodeCount > 0
+      ? `，新增 ${addedEpisodeCount} 集`
+      : "";
+  const timing = eventTimingParts(subscription, item);
   const updateText = [
-    notificationItemTitle(subscription, item),
-    compactUpdateDetail(subscription, item),
-    formatCompactNotificationTime(
-      notificationContentUpdateMs(subscription, item),
-    ),
+    notificationItemTitleValue,
+    compactUpdateDetailValue,
+    compactUpdatedAt,
   ]
     .filter(Boolean)
     .join(" ");
@@ -909,11 +921,16 @@ function notificationUpdateVariables(subscription, item) {
             : "更新",
     episodeCount,
     addedEpisodeCount,
+    episodeChangeText,
     seasonCount:
       Number(item.seasonCount) || subscription.seasons?.length || 0,
     updatedAt: updated.full,
     updatedDate: updated.date,
     updatedTime: updated.time,
+    compactUpdatedAt,
+    notificationItemTitle: notificationItemTitleValue,
+    compactUpdateDetail: compactUpdateDetailValue,
+    timingDetails: timing.length ? `\n  ${timing.join("；")}` : "",
     updateText,
   };
 }
@@ -1259,7 +1276,7 @@ function batchCheckMessage(state, events) {
   const checkTimeValue = latestEventTime(allEvents);
   const checkTime = notificationTimeParts(checkTimeValue);
   return notificationTemplateCopy(state, "batch", {
-    defaultTitle: `${lines.length} 部更新`,
+    defaultTitle: `发现更新｜${lines.length} 部`,
     defaultBody: lines.join("\n"),
     variables: {
       appName: APP_NAME,
@@ -1331,7 +1348,7 @@ function pendingNotificationCopy(state, pendingNotifications) {
   const checkTime = notificationTimeParts(checkTimeValue);
   const updates = groups.map((group) => group.line).join("\n");
   return notificationTemplateCopy(state, "batch", {
-    defaultTitle: `${groups.length} 部更新`,
+    defaultTitle: `发现更新｜${groups.length} 部`,
     defaultBody: updates,
     variables: {
       appName: APP_NAME,
@@ -1403,7 +1420,7 @@ function discoveryReminderCopy(state, reminders, nowMs) {
   );
   const updates = groups.map((group) => group.line).join("\n");
   return notificationTemplateCopy(state, "reminder", {
-    defaultTitle: `${groups.length} 部更新`,
+    defaultTitle: `更新提醒｜${groups.length} 部`,
     defaultBody: updates,
     variables: {
       appName: APP_NAME,

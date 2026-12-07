@@ -46,7 +46,7 @@ test("Bark keeps complete update lines and summarizes omitted series", () => {
       `• 第${index + 1}部短剧 第1季 +1集 11-22 12:${String(index).padStart(2, "0")}`,
   ).join("\n");
   const request = buildBarkRequest("abc_DEF-123", {
-    title: "20 部更新",
+    title: "发现更新｜20 部",
     body: updates,
   });
   const lines = request.payload.body.split("\n");

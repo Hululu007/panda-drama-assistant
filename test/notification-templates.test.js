@@ -12,21 +12,43 @@ import {
   validateNotificationTemplatesPatch,
 } from "../src/notification-templates.js";
 
-function emptyTemplate() {
+function defaultTemplate() {
   return {
-    title: "",
-    body: "",
-    seasonLine: "",
-    episodeLine: "",
-    completedLine: "",
+    title: "{defaultTitle}",
+    body: "检查时间：{checkTime}\n\n{updates}\n\n当前共收录 {seasonCount} 季。",
+    seasonLine:
+      "发现新季：《{seasonTitle}》，当前 {episodeCount} 集。{timingDetails}",
+    episodeLine:
+      "集数更新：《{seasonTitle}》更新到第 {episodeCount} 集{episodeChangeText}。{timingDetails}",
+    completedLine:
+      "系列完结：共 {seasonCount} 季，合计 {episodeCount} 集。{timingDetails}",
   };
 }
 
-function emptyTemplates() {
+function defaultBatchTemplate() {
+  const line =
+    "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}";
   return {
-    detailed: emptyTemplate(),
-    batch: emptyTemplate(),
-    reminder: emptyTemplate(),
+    title: "发现更新｜{updateCount} 部",
+    body: "{updates}",
+    seasonLine: line,
+    episodeLine: line,
+    completedLine: line,
+  };
+}
+
+function defaultReminderTemplate() {
+  return {
+    ...defaultBatchTemplate(),
+    title: "更新提醒｜{updateCount} 部",
+  };
+}
+
+function defaultTemplates() {
+  return {
+    detailed: defaultTemplate(),
+    batch: defaultBatchTemplate(),
+    reminder: defaultReminderTemplate(),
   };
 }
 
@@ -40,11 +62,11 @@ function assertTemplateError(fn, code) {
   );
 }
 
-test("notification templates default to empty custom content", () => {
+test("notification templates default to editable template content", () => {
   const first = createDefaultNotificationTemplates();
   const second = createDefaultNotificationTemplates();
 
-  assert.deepEqual(first, emptyTemplates());
+  assert.deepEqual(first, defaultTemplates());
   assert.notEqual(first, second);
   assert.notEqual(first.detailed, second.detailed);
 });
@@ -72,12 +94,12 @@ test("notification templates normalize every field and ignore unknown content", 
       episodeLine: "集更新\n条目",
       completedLine: "完结\n条目",
     },
-    batch: emptyTemplate(),
-    reminder: emptyTemplate(),
+    batch: defaultBatchTemplate(),
+    reminder: defaultReminderTemplate(),
   });
 });
 
-test("legacy templates gain new fields and reset the old updates-only body placeholder", () => {
+test("legacy and empty templates are filled with editable defaults", () => {
   const normalized = normalizeNotificationTemplates({
     detailed: {
       title: "旧详情标题",
@@ -87,17 +109,32 @@ test("legacy templates gain new fields and reset the old updates-only body place
       title: "旧汇总标题",
       body: "保留这段自定义正文\n{updates}",
     },
+    reminder: {
+      title: "",
+      body: "",
+    },
+  });
+  const normalizedEmptyFields = normalizeNotificationTemplates({
+    detailed: {
+      seasonLine: "",
+      episodeLine: " ",
+    },
   });
 
   assert.deepEqual(normalized.detailed, {
-    ...emptyTemplate(),
+    ...defaultTemplate(),
     title: "旧详情标题",
   });
   assert.deepEqual(normalized.batch, {
-    ...emptyTemplate(),
+    ...defaultBatchTemplate(),
     title: "旧汇总标题",
     body: "保留这段自定义正文\n{updates}",
   });
+  assert.deepEqual(normalized.reminder, defaultReminderTemplate());
+  assert.deepEqual(
+    normalizedEmptyFields.detailed,
+    defaultTemplate(),
+  );
   assert.deepEqual(normalizeNotificationTemplates(normalized), normalized);
 });
 

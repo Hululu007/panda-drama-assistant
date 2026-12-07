@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createApplication } from "../server.js";
+import { createDefaultNotificationTemplates } from "../src/notification-templates.js";
 
 const ROOT_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -729,29 +730,10 @@ test("HTTP app serves the dashboard and starts with an empty state", async (t) =
   assert.equal(state.settings.accountSyncCron, "50 23 * * *");
   assert.equal(state.settings.pendingDiscoveryReminderCount, 0);
   assert.equal(state.settings.notifications.enabledCount, 0);
-  assert.deepEqual(state.settings.notificationTemplates, {
-    detailed: {
-      title: "",
-      body: "",
-      seasonLine: "",
-      episodeLine: "",
-      completedLine: "",
-    },
-    batch: {
-      title: "",
-      body: "",
-      seasonLine: "",
-      episodeLine: "",
-      completedLine: "",
-    },
-    reminder: {
-      title: "",
-      body: "",
-      seasonLine: "",
-      episodeLine: "",
-      completedLine: "",
-    },
-  });
+  assert.deepEqual(
+    state.settings.notificationTemplates,
+    createDefaultNotificationTemplates(),
+  );
 });
 
 test("cover cache endpoint serves immutable images and retries without caching errors", async (t) => {
@@ -829,7 +811,7 @@ test("cover cache endpoint serves immutable images and retries without caching e
 
   const workerResponse = await fetch(`${harness.origin}/sw.js`);
   const worker = await workerResponse.text();
-  assert.match(worker, /shell-v78/);
+  assert.match(worker, /shell-v82/);
   assert.match(worker, /"\/cover-image\.js"/);
 });
 
@@ -900,14 +882,14 @@ test("notification settings reuse channel markup when the tab is reopened", asyn
   );
 });
 
-test("season cards use the shared completion label and only show real update rules", async () => {
+test("season cards show episode counts and only show real update rules", async () => {
   const appScript = await fs.readFile(
     path.join(ROOT_DIR, "public", "app.js"),
     "utf8",
   );
   assert.match(
     appScript,
-    /function seasonProgressLabel\(season\)[\s\S]*?const progressLabel =\s*episodeCount > 0 \? `更新至 \$\{episodeCount\} 集` : "集数未知";/,
+    /function seasonProgressLabel\(season\)[\s\S]*?season\?\.status === "completed"[\s\S]*?`已完结 · 共 \$\{episodeCount\} 集`[\s\S]*?const progressLabel =\s*episodeCount > 0 \? `更新至 \$\{episodeCount\} 集` : "集数未知";/,
   );
   assert.match(
     appScript,
@@ -1689,29 +1671,10 @@ test("settings API validates notification template structure, variables and leng
 
   const stateResponse = await fetch(`${harness.origin}/api/state`);
   const state = await stateResponse.json();
-  assert.deepEqual(state.settings.notificationTemplates, {
-    detailed: {
-      title: "",
-      body: "",
-      seasonLine: "",
-      episodeLine: "",
-      completedLine: "",
-    },
-    batch: {
-      title: "",
-      body: "",
-      seasonLine: "",
-      episodeLine: "",
-      completedLine: "",
-    },
-    reminder: {
-      title: "",
-      body: "",
-      seasonLine: "",
-      episodeLine: "",
-      completedLine: "",
-    },
-  });
+  assert.deepEqual(
+    state.settings.notificationTemplates,
+    createDefaultNotificationTemplates(),
+  );
 });
 
 test("settings API rejects invalid discovery reminder values", async (t) => {

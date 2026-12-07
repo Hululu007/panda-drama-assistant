@@ -526,6 +526,38 @@ const notificationTemplateDescriptions = Object.freeze({
   batch: "定时检查或延迟汇总时使用",
   reminder: "持续提醒有效期内的重复消息使用",
 });
+const notificationTemplateDefaults = Object.freeze({
+  detailed: Object.freeze({
+    title: "{defaultTitle}",
+    body: "检查时间：{checkTime}\n\n{updates}\n\n当前共收录 {seasonCount} 季。",
+    seasonLine:
+      "发现新季：《{seasonTitle}》，当前 {episodeCount} 集。{timingDetails}",
+    episodeLine:
+      "集数更新：《{seasonTitle}》更新到第 {episodeCount} 集{episodeChangeText}。{timingDetails}",
+    completedLine:
+      "系列完结：共 {seasonCount} 季，合计 {episodeCount} 集。{timingDetails}",
+  }),
+  batch: Object.freeze({
+    title: "发现更新｜{updateCount} 部",
+    body: "{updates}",
+    seasonLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+    episodeLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+    completedLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+  }),
+  reminder: Object.freeze({
+    title: "更新提醒｜{updateCount} 部",
+    body: "{updates}",
+    seasonLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+    episodeLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+    completedLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+  }),
+});
 const notificationTemplateFieldOrder = Object.freeze([
   "title",
   "body",
@@ -540,15 +572,21 @@ const notificationTemplateLineVariables = Object.freeze([
   "eventLabel",
   "episodeCount",
   "addedEpisodeCount",
+  "episodeChangeText",
   "seasonCount",
   "updatedAt",
   "updatedDate",
   "updatedTime",
+  "compactUpdatedAt",
+  "notificationItemTitle",
+  "compactUpdateDetail",
+  "timingDetails",
   "updateText",
 ]);
 const notificationTemplateShellVariables = Object.freeze({
   detailed: Object.freeze([
     "appName",
+    "defaultTitle",
     "seriesTitle",
     "checkTime",
     "updates",
@@ -559,6 +597,7 @@ const notificationTemplateShellVariables = Object.freeze({
   ]),
   batch: Object.freeze([
     "appName",
+    "defaultTitle",
     "checkTime",
     "updateCount",
     "updates",
@@ -567,6 +606,7 @@ const notificationTemplateShellVariables = Object.freeze({
   ]),
   reminder: Object.freeze([
     "appName",
+    "defaultTitle",
     "reminderTime",
     "updateCount",
     "updates",
@@ -613,6 +653,7 @@ const notificationTemplateFieldMaxLengths = Object.freeze({
 });
 const notificationTemplateVariableLabels = Object.freeze({
   appName: "助手名称",
+  defaultTitle: "默认标题",
   seriesTitle: "系列名称",
   seasonTitle: "官方季标题",
   checkTime: "检查时间",
@@ -623,9 +664,14 @@ const notificationTemplateVariableLabels = Object.freeze({
   eventLabel: "事件类型",
   episodeCount: "当前总集数",
   addedEpisodeCount: "本次新增集数",
+  episodeChangeText: "新增集数说明",
   updatedAt: "内容更新时间",
   updatedDate: "更新日期",
   updatedTime: "更新时间",
+  compactUpdatedAt: "紧凑更新时间",
+  notificationItemTitle: "条目名称",
+  compactUpdateDetail: "集数或完结摘要",
+  timingDetails: "时间详情（含换行）",
   updateDate: "批次日期",
   updateTime: "批次时间",
   updateText: "默认更新行",
@@ -640,10 +686,16 @@ const notificationTemplateExampleEvents = Object.freeze({
       eventLabel: "新季",
       episodeCount: 80,
       addedEpisodeCount: 0,
+      episodeChangeText: "",
       seasonCount: 7,
       updatedAt: "2026-11-01 00:04",
       updatedDate: "2026-11-01",
       updatedTime: "00:04",
+      compactUpdatedAt: "11-01 00:04",
+      notificationItemTitle: "万妖图录传第七季",
+      compactUpdateDetail: "80集",
+      timingDetails:
+        "\n  季上线：2026-11-01 00:04；检测到新季：2026-11-01 00:04",
       updateText: "万妖图录传第七季 80集 11-01 00:04",
     }),
   }),
@@ -656,10 +708,16 @@ const notificationTemplateExampleEvents = Object.freeze({
       eventLabel: "集更新",
       episodeCount: 42,
       addedEpisodeCount: 2,
+      episodeChangeText: "，新增 2 集",
       seasonCount: 6,
       updatedAt: "2026-11-01 08:20",
       updatedDate: "2026-11-01",
       updatedTime: "08:20",
+      compactUpdatedAt: "11-01 08:20",
+      notificationItemTitle: "太玄胎珠传第六季",
+      compactUpdateDetail: "+2集",
+      timingDetails:
+        "\n  季上线：2026-10-01 00:04；检测到更新：2026-11-01 08:20",
       updateText: "太玄胎珠传第六季 +2集 11-01 08:20",
     }),
   }),
@@ -672,10 +730,16 @@ const notificationTemplateExampleEvents = Object.freeze({
       eventLabel: "系列完结",
       episodeCount: 120,
       addedEpisodeCount: 0,
+      episodeChangeText: "",
       seasonCount: 4,
       updatedAt: "2026-11-01 07:45",
       updatedDate: "2026-11-01",
       updatedTime: "07:45",
+      compactUpdatedAt: "11-01 07:45",
+      notificationItemTitle: "苏忆穿书",
+      compactUpdateDetail: "全系列完结 4季/120集",
+      timingDetails:
+        "\n  季上线：2026-09-01 00:04；确认完结：2026-11-01 07:45",
       updateText: "苏忆穿书 全系列完结 4季/120集 11-01 07:45",
     }),
   }),
@@ -687,6 +751,7 @@ const notificationTemplateExamples = Object.freeze({
       "检查时间：{checkTime}\n\n{updates}\n\n当前共收录 {seasonCount} 季。",
     shellVariables: {
       appName: "短剧助手",
+      defaultTitle: "《万妖图录传》更新详情",
       seriesTitle: "万妖图录传",
       checkTime: "2026-11-01 08:30",
       seasonCount: 7,
@@ -696,10 +761,11 @@ const notificationTemplateExamples = Object.freeze({
     },
   },
   batch: {
-    defaultTitle: "3 部更新",
+    defaultTitle: "发现更新｜3 部",
     defaultBodyTemplate: "{updates}",
     shellVariables: {
       appName: "短剧助手",
+      defaultTitle: "发现更新｜3 部",
       checkTime: "2026-11-01 08:30",
       updateCount: 3,
       updateDate: "2026-11-01",
@@ -707,10 +773,11 @@ const notificationTemplateExamples = Object.freeze({
     },
   },
   reminder: {
-    defaultTitle: "3 部更新",
+    defaultTitle: "更新提醒｜3 部",
     defaultBodyTemplate: "{updates}",
     shellVariables: {
       appName: "短剧助手",
+      defaultTitle: "更新提醒｜3 部",
       reminderTime: "2026-11-01 12:00",
       updateCount: 3,
       updateDate: "2026-11-01",
@@ -1569,13 +1636,19 @@ function sourceLabel(source) {
 }
 
 function seasonProgressLabel(season) {
-  if (season?.status === "completed") {
-    return "已完结";
-  }
   const episodeCount = Math.max(
     0,
-    Number(season?.highWaterEpisodeCount ?? season?.episodeCount) || 0,
+    Number(
+      season?.highWaterEpisodeCount ??
+        season?.episodeCount ??
+        (season?.status === "completed" ? season?.totalEpisodeCount : 0),
+    ) || 0,
   );
+  if (season?.status === "completed") {
+    return episodeCount > 0
+      ? `已完结 · 共 ${episodeCount} 集`
+      : "已完结 · 集数未知";
+  }
   const progressLabel =
     episodeCount > 0 ? `更新至 ${episodeCount} 集` : "集数未知";
   return season?.status === "unknown"
@@ -9140,9 +9213,13 @@ function notificationTemplateFieldElements(type) {
 }
 
 function notificationTemplateIsCustomized(type) {
-  return notificationTemplateFieldElements(type).some((field) =>
-    String(field.value || "").trim(),
-  );
+  return notificationTemplateFieldElements(type).some((field) => {
+    const fieldName = field.dataset.templateField;
+    return (
+      String(field.value || "") !==
+      notificationTemplateDefaults[type]?.[fieldName]
+    );
+  });
 }
 
 function notificationTemplateCardMarkup(type) {
@@ -9165,7 +9242,7 @@ function notificationTemplateCardMarkup(type) {
         <span
           class="template-editor__state${customized ? " is-customized" : ""}"
           data-template-card-state
-        >${customized ? "已自定义" : "内置默认"}</span>
+        >${customized ? "已自定义" : "默认模板"}</span>
         ${icon("chevron-right", "icon notification-template-card__chevron")}
       </button>
     </article>
@@ -9273,9 +9350,7 @@ function refreshNotificationTemplateEditor(editor) {
   const stateLabel = editor.querySelector("[data-template-state]");
   const title = titleField?.value || "";
   const body = bodyField?.value || "";
-  const customized = fields.some((field) =>
-    String(field.value || "").trim(),
-  );
+  const customized = notificationTemplateIsCustomized(type);
   const updates = [
     ["seasonLine", "season"],
     ["episodeLine", "episode"],
@@ -9304,7 +9379,7 @@ function refreshNotificationTemplateEditor(editor) {
   };
 
   if (stateLabel) {
-    stateLabel.textContent = customized ? "已自定义" : "内置默认";
+    stateLabel.textContent = customized ? "已自定义" : "默认模板";
     stateLabel.classList.toggle("is-customized", customized);
   }
   const templateCard = elements.notificationTemplateCards.querySelector(
@@ -9316,15 +9391,18 @@ function refreshNotificationTemplateEditor(editor) {
   if (templateCardState) {
     templateCardState.textContent = customized
       ? "已自定义"
-      : "内置默认";
+      : "默认模板";
     templateCardState.classList.toggle("is-customized", customized);
   }
   for (const field of fields) {
+    const fieldName = field.dataset.templateField;
     const restoreButton = field
       .closest(".template-field")
       ?.querySelector("[data-restore-template-field]");
     if (restoreButton) {
-      restoreButton.disabled = !String(field.value || "").trim();
+      restoreButton.disabled =
+        String(field.value || "") ===
+        notificationTemplateDefaults[type]?.[fieldName];
     }
     const counter = field
       .closest(".template-field")
@@ -9361,7 +9439,10 @@ function setNotificationTemplateValues(templates) {
     const template = templates?.[type] || {};
     for (const field of notificationTemplateFieldElements(type)) {
       const fieldName = field.dataset.templateField;
-      field.value = String(template[fieldName] ?? "");
+      const value = String(template[fieldName] ?? "");
+      field.value = value.trim()
+        ? value
+        : notificationTemplateDefaults[type]?.[fieldName] || "";
       setFieldError(field, false);
     }
     refreshNotificationTemplateEditor(editor);
@@ -9785,7 +9866,10 @@ for (const editor of elements.notificationTemplates) {
         if (!field) {
           return;
         }
-        field.value = "";
+        field.value =
+          notificationTemplateDefaults[type]?.[
+            button.dataset.restoreTemplateField
+          ] || "";
         setFieldError(field, false);
         appState.templateFocusedField = field;
         refreshNotificationTemplateEditor(editor);

@@ -19,6 +19,7 @@ export const MAX_NOTIFICATION_TEMPLATE_LINE_LENGTH = 300;
 const SHELL_VARIABLES = Object.freeze({
   detailed: Object.freeze([
     "appName",
+    "defaultTitle",
     "seriesTitle",
     "checkTime",
     "updates",
@@ -29,6 +30,7 @@ const SHELL_VARIABLES = Object.freeze({
   ]),
   batch: Object.freeze([
     "appName",
+    "defaultTitle",
     "checkTime",
     "updateCount",
     "updates",
@@ -37,6 +39,7 @@ const SHELL_VARIABLES = Object.freeze({
   ]),
   reminder: Object.freeze([
     "appName",
+    "defaultTitle",
     "reminderTime",
     "updateCount",
     "updates",
@@ -51,10 +54,15 @@ const LINE_VARIABLES = Object.freeze([
   "eventLabel",
   "episodeCount",
   "addedEpisodeCount",
+  "episodeChangeText",
   "seasonCount",
   "updatedAt",
   "updatedDate",
   "updatedTime",
+  "compactUpdatedAt",
+  "notificationItemTitle",
+  "compactUpdateDetail",
+  "timingDetails",
   "updateText",
 ]);
 export const NOTIFICATION_TEMPLATE_VARIABLES = Object.freeze(
@@ -105,6 +113,38 @@ const TEMPLATE_FIELD_MAX_LENGTHS = Object.freeze({
   completedLine: MAX_NOTIFICATION_TEMPLATE_LINE_LENGTH,
 });
 const TEMPLATE_VARIABLE_PATTERN = /\{([A-Za-z][A-Za-z0-9]*)\}/g;
+const DEFAULT_NOTIFICATION_TEMPLATES = Object.freeze({
+  detailed: Object.freeze({
+    title: "{defaultTitle}",
+    body: "检查时间：{checkTime}\n\n{updates}\n\n当前共收录 {seasonCount} 季。",
+    seasonLine:
+      "发现新季：《{seasonTitle}》，当前 {episodeCount} 集。{timingDetails}",
+    episodeLine:
+      "集数更新：《{seasonTitle}》更新到第 {episodeCount} 集{episodeChangeText}。{timingDetails}",
+    completedLine:
+      "系列完结：共 {seasonCount} 季，合计 {episodeCount} 集。{timingDetails}",
+  }),
+  batch: Object.freeze({
+    title: "发现更新｜{updateCount} 部",
+    body: "{updates}",
+    seasonLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+    episodeLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+    completedLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+  }),
+  reminder: Object.freeze({
+    title: "更新提醒｜{updateCount} 部",
+    body: "{updates}",
+    seasonLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+    episodeLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+    completedLine:
+      "{notificationItemTitle} {compactUpdateDetail} {compactUpdatedAt}",
+  }),
+});
 
 export class NotificationTemplateError extends Error {
   constructor(message, code = "INVALID_NOTIFICATION_TEMPLATE") {
@@ -154,7 +194,10 @@ export function createDefaultNotificationTemplates() {
     NOTIFICATION_TEMPLATE_TYPES.map((type) => [
       type,
       Object.fromEntries(
-        NOTIFICATION_TEMPLATE_FIELDS.map((field) => [field, ""]),
+        NOTIFICATION_TEMPLATE_FIELDS.map((field) => [
+          field,
+          DEFAULT_NOTIFICATION_TEMPLATES[type][field],
+        ]),
       ),
     ]),
   );
@@ -175,15 +218,19 @@ export function normalizeNotificationTemplates(input) {
       return [
         type,
         Object.fromEntries(
-          NOTIFICATION_TEMPLATE_FIELDS.map((field) => [
-            field,
-            normalizeTemplateText(
+          NOTIFICATION_TEMPLATE_FIELDS.map((field) => {
+            const normalized = normalizeTemplateText(
               field === "body" && legacyPlaceholderBody
                 ? ""
                 : template[field],
-            )
-              .slice(0, TEMPLATE_FIELD_MAX_LENGTHS[field]),
-          ]),
+            ).slice(0, TEMPLATE_FIELD_MAX_LENGTHS[field]);
+            return [
+              field,
+              normalized.trim()
+                ? normalized
+                : DEFAULT_NOTIFICATION_TEMPLATES[type][field],
+            ];
+          }),
         ),
       ];
     }),
@@ -237,7 +284,7 @@ export function applyNotificationTemplatesPatch(current, patch) {
     }
     Object.assign(templates[type], normalizedPatch[type]);
   }
-  return templates;
+  return normalizeNotificationTemplates(templates);
 }
 
 export function renderNotificationTemplate(template, variables = {}) {

@@ -1496,7 +1496,7 @@ test("Cron reminders combine series and never trigger an automatic check", async
 
   assert.equal(harness.notifications.length, 2);
   const reminder = harness.notifications[1].message;
-  assert.equal(reminder.title, "2 部更新");
+  assert.equal(reminder.title, "更新提醒｜2 部");
   assert.match(
     reminder.body,
     /^• 测试短剧 \+3集 10-27 16:00$/m,
@@ -1733,7 +1733,7 @@ test("continuous reminder failures retry and expire without sending again", asyn
 
   now = new Date("2026-10-27T08:25:00.000Z");
   assert.equal((await harness.service.flushDiscoveryReminders()).sent, 1);
-  assert.equal(sentMessages.at(-1).title, "1 部更新");
+  assert.equal(sentMessages.at(-1).title, "更新提醒｜1 部");
   state = await harness.store.read();
   assert.equal(
     state.discoveryReminders[0].nextReminderAt,
@@ -1813,7 +1813,7 @@ test("continuous reminders survive a service restart", async () => {
   assert.equal(restartedNotifications.length, 1);
   assert.equal(
     restartedNotifications[0].message.title,
-    "1 部更新",
+    "更新提醒｜1 部",
   );
   const state = await restartedStore.read();
   assert.equal(
@@ -2255,7 +2255,7 @@ test("due episode notifications combine multiple series into one message", async
   assert.equal(result.pending, 0);
   assert.equal(harness.notifications.length, 1);
   const message = harness.notifications[0].message;
-  assert.equal(message.title, "2 部更新");
+  assert.equal(message.title, "发现更新｜2 部");
   assert.doesNotMatch(message.body, /最近检测：|季上线：|检测到更新：/);
   assert.match(
     message.body,
@@ -4947,7 +4947,7 @@ test("a batch check sends one summary with the latest change for every series", 
 
   assert.equal(harness.notifications.length, 1);
   const message = harness.notifications[0].message;
-  assert.equal(message.title, "2 部更新");
+  assert.equal(message.title, "发现更新｜2 部");
   assert.doesNotMatch(message.body, /检查时间：|季上线：|检测到更新：/);
   assert.match(
     message.body,
@@ -5211,7 +5211,7 @@ test("a batch check shows only the latest updated season in one series", async (
 
   assert.equal(harness.notifications.length, 1);
   const message = harness.notifications[0].message;
-  assert.equal(message.title, "1 部更新");
+  assert.equal(message.title, "发现更新｜1 部");
   assert.match(message.body, /^• 烛九阴第二季 6集 10-26 00:04$/m);
   assert.doesNotMatch(message.body, /季上线：|检测到新季：/);
   assert.doesNotMatch(message.body, /烛九阴第八季/);

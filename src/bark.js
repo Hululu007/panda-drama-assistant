@@ -60,7 +60,7 @@ function truncateNotificationBody(value, maxLength, title = "") {
     return truncate(text, maxLength);
   }
 
-  const countLabel = /部更新/u.test(String(title || "")) ? "部" : "条";
+  const countLabel = /\d+\s*部/u.test(String(title || "")) ? "部" : "条";
   for (let count = updateLines.length - 1; count > 0; count -= 1) {
     const omitted = updateLines.length - count;
     const candidate = `${updateLines.slice(0, count).join("\n")}\n另有 ${omitted} ${countLabel}，打开${APP_NAME}查看`;
